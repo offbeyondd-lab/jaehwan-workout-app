@@ -1,4 +1,4 @@
-:root { --ink: #20211e; --muted: #777870; --line: #dedfd9; --paper: #f5f5f0; --coral: #e85f48; --lime: #afd844; font-family: 'Trebuchet MS', 'Malgun Gothic', sans-serif; color: var(--muted); background: var(--paper); font-synthesis: none; text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; }
+:root { color-scheme: dark; --ink: #f2f3ee; --muted: #b0b2aa; --line: #3b3d37; --paper: #090a08; --coral: #ff755d; --lime: #bde85a; font-family: 'Trebuchet MS', 'Malgun Gothic', sans-serif; color: var(--muted); background: var(--paper); font-synthesis: none; text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; }
 * { box-sizing: border-box; }
-body { margin: 0; min-width: 320px; }
+body { margin: 0; min-width: 320px; background: var(--paper); }
 button, input { font-family: inherit; }

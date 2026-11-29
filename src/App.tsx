@@ -1,16 +1,40 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import './App.css'
 
 type Exercise = { name: string; muscle: string; sets: number; weight?: number; note?: string }
 type WorkoutDay = { title: string; focus: string; exercises: Exercise[] }
 type RepRecords = Record<string, string[]>
-type ExerciseOverrides = Record<string, { sets: string; weight: string; unit?: 'kg' | 'lb' }>
-type HistoryEntry = { id: string; name: string; date: string; week: string; day: string; sets: string | number; weight: string; unit?: 'kg' | 'lb'; reps: string[] }
+type SetWeightRecords = Record<string, string[]>
+type WeightUnit = 'kg' | 'lb' | '장'
+type ExerciseOverrides = Record<string, { sets: string; weight: string; unit?: WeightUnit }>
+type HistoryEntry = { id: string; name: string; date: string; week: string; day: string; sets: string | number; weight: string; setWeights?: string[]; unit?: WeightUnit; reps: string[]; completed?: boolean }
+type SavedRoutineExercise = { name: string; muscle: string; sets: string; weight: string; setWeights?: string[]; unit: WeightUnit }
+type SavedRoutine = {
+  id: string
+  name: string
+  createdAt: string
+  days: Array<{ focus: string; muscles: string[]; order: number[]; exercises: SavedRoutineExercise[] }>
+}
+type ExerciseUndoSnapshot = {
+  week: string
+  dayIndex: number
+  exerciseIndex: number
+  name: string
+  muscle: string
+  settings: { sets: string; weight: string; unit?: WeightUnit }
+  reps: string[]
+  setWeights: string[]
+  memo: string
+  memoHidden: boolean
+  completed: boolean
+}
 
 type TemplateExercise = {
   id: string
   name: string
   sets: number
+  oneRm?: string
+  includeInWorkout?: boolean
 }
 
 type MuscleTemplate = {
@@ -164,22 +188,104 @@ const initialDayFocuses: Record<number, string> = {
   6: '자율 운동'
 }
 
-const weeks = ['W1', 'W2', 'W3', 'W4', 'W5', 'W6', 'W7', 'W8']
+const weeks = ['W1', 'W2', 'W3', 'W4', 'W5', 'W6', 'W7', 'W8', 'W9', 'W10', 'W11', 'W12']
+const weeklyGuidance: Record<string, string> = {
+  W1: '시작 중량 설정 · 하한 반복수에서 2~3회 더 할 여유',
+  W2: '중량 유지 · 가능한 세트에서 반복수 늘리기',
+  W3: '중량 유지 · 반복수 누적, 1~3회 여유 유지',
+  W4: '모든 세트 상한 달성 시에만 소폭 증량',
+  W5: '증량한 운동은 하한 반복수부터 다시 진행',
+  W6: '중량 유지 · 상한까지 반복수 누적',
+  W7: '점진 진행 · 피로가 크면 중량 유지',
+  W8: '회복 상태가 좋을 때만 반복수 또는 중량 증가',
+  W9: '점진 진행 · 실패 반복은 피하기',
+  W10: '기록이 정체되면 증량보다 현재 중량 유지',
+  W11: '마지막 진행 주 · 1~3회 여유 남기기',
+  W12: '디로드 · 세트 절반, 중량 80~85%, 4~5회 여유'
+}
 const muscleGroups = ['하체', '가슴', '등', '어깨', '이두', '삼두']
 const emptyReps = () => ['', '', '', '', '']
 const readStorage = <T,>(key: string, fallback: T): T => { try { return JSON.parse(localStorage.getItem(key) ?? JSON.stringify(fallback)) as T } catch { return fallback } }
 const formatDate = () => new Date().toLocaleDateString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit' }).replace(/\. /g, '.').replace(/\.$/, '')
+const inferExerciseMuscle = (exerciseName: string, fallback: string) => {
+  const name = exerciseName.replace(/\s+/g, '').toLowerCase()
+  if (/(케이블플라이.*후면|후면.*케이블플라이)/.test(name)) return '어깨'
+  if (/(레그레이즈|크런치|플랭크|싯업|복근|행잉니레이즈)/.test(name)) return '복근'
+  if (/(레그|스쿼트|런지|힙쓰러스트|힙어브덕션|카프레이즈|종아리)/.test(name)) return '하체'
+  if (/(사레레|레이즈|ohp|밀리터리프레스|숄더프레스|어깨|후면삼각근)/.test(name)) return '어깨'
+  if (/(벤치프레스|덤벨플라이|케이블플라이|체스트|푸쉬업|푸시업|딥스)/.test(name)) return '가슴'
+  if (/(렛풀다운|풀다운|롱풀|로우|데드리프트|풀업|풀업)/.test(name)) return '등'
+  if (/(바벨컬|덤벨컬|해머컬|케이블컬|이두)/.test(name)) return '이두'
+  if (/(푸시다운|푸쉬다운|익스텐션|삼두)/.test(name)) return '삼두'
+  return fallback
+}
+const initialHypertrophyWeight = (exerciseName: string) => {
+  const name = exerciseName.replace(/\s+/g, '').toLowerCase()
+  if (name.includes('벤치프레스')) return '80'
+  if (name.includes('스쿼트')) return '120'
+  if (name.includes('데드리프트')) return '140'
+  if (name.includes('ohp')) return '60'
+  return ''
+}
+const estimatedStartWeightFromOneRm = (oneRm: string) => {
+  const maximum = Number(oneRm)
+  if (!Number.isFinite(maximum) || maximum <= 0) return ''
+  const estimatedTenRepWeight = maximum / (1 + 10 / 30)
+  return (Math.round(estimatedTenRepWeight / 2.5) * 2.5).toString()
+}
+const templateStartWeight = (exercise: Pick<TemplateExercise, 'name' | 'oneRm'>) =>
+  estimatedStartWeightFromOneRm(exercise.oneRm ?? '') || initialHypertrophyWeight(exercise.name)
 
 function App() {
-  const [activeView, setActiveView] = useState<'workout' | 'summary' | 'template'>('workout')
-  const [selectedWeek, setSelectedWeek] = useState('W1')
-  const [selectedDay, setSelectedDay] = useState(0)
+  const [activeView, setActiveView] = useState<'workout' | 'summary' | 'template'>(() => readStorage('workout-active-view', 'workout'))
+  const [selectedWeek, setSelectedWeek] = useState(() => readStorage('workout-selected-week', 'W1'))
+  const [routineTargetWeeks, setRoutineTargetWeeks] = useState<string[]>([])
+  const [showRoutineWeekPicker, setShowRoutineWeekPicker] = useState(false)
+  const [selectedDay, setSelectedDay] = useState(() => readStorage('workout-selected-day', 0))
+  const [exerciseOrders, setExerciseOrders] = useState<Record<string, number[]>>(() => readStorage('workout-exercise-orders', {}))
+  const [visibleEmptySlots, setVisibleEmptySlots] = useState<Record<string, number>>(() => readStorage('workout-visible-empty-slots', {}))
+  const [savedRoutines, setSavedRoutines] = useState<SavedRoutine[]>(() => readStorage('workout-saved-routines', []))
+  const [selectedSavedRoutineId, setSelectedSavedRoutineId] = useState('')
+  const [routineNameInput, setRoutineNameInput] = useState('')
+  const [exerciseUndoStack, setExerciseUndoStack] = useState<ExerciseUndoSnapshot[]>([])
+  const [draggedExerciseIndex, setDraggedExerciseIndex] = useState<number | null>(null)
+  const [draggedExerciseDayIndex, setDraggedExerciseDayIndex] = useState<number | null>(null)
+  const [draggedWorkoutDayIndex, setDraggedWorkoutDayIndex] = useState<number | null>(null)
+  const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null)
+  const [dropTargetDay, setDropTargetDay] = useState<number | null>(null)
 
   // Data States
   const [reps, setReps] = useState<RepRecords>(() => readStorage('workout-reps', {}))
-  const [overrides, setOverrides] = useState<ExerciseOverrides>(() => readStorage('workout-overrides', {}))
+  const [setWeights, setSetWeights] = useState<SetWeightRecords>(() => readStorage('workout-set-weights', {}))
+  const [overrides, setOverrides] = useState<ExerciseOverrides>(() => {
+    const storedOverrides = readStorage<ExerciseOverrides>('workout-overrides', {})
+    const storedNames = readStorage<Record<string, string>>('workout-names', {})
+    const initialOverrides = { ...storedOverrides }
+
+    workoutDays.forEach((workoutDay, dayIndex) => {
+      workoutDay.exercises.forEach((exercise, exerciseIndex) => {
+        const key = `W1-${dayIndex}-${exerciseIndex}`
+        const current = initialOverrides[key]
+        if (current?.weight.trim()) return
+        const weight = initialHypertrophyWeight(storedNames[key] ?? exercise.name)
+        if (weight) {
+          initialOverrides[key] = {
+            sets: current?.sets ?? (exercise.sets ? exercise.sets.toString() : ''),
+            weight,
+            unit: current?.unit ?? 'kg'
+          }
+        }
+      })
+    })
+
+    return initialOverrides
+  })
   const [names, setNames] = useState<Record<string, string>>(() => readStorage('workout-names', {}))
+  const [exerciseMuscles, setExerciseMuscles] = useState<Record<string, string>>(() => readStorage('workout-exercise-muscles', {}))
+  const [exercisePickerMuscles, setExercisePickerMuscles] = useState<Record<string, string>>({})
+  const [activeExercisePickerKey, setActiveExercisePickerKey] = useState<string | null>(null)
   const [memos, setMemos] = useState<Record<string, string>>(() => readStorage('workout-memos', {}))
+  const [hiddenMemoFields, setHiddenMemoFields] = useState<Record<string, boolean>>(() => readStorage('workout-hidden-memos', {}))
   const [completed, setCompleted] = useState<Record<string, boolean>>(() => readStorage('workout-completed', {}))
   const [history, setHistory] = useState<HistoryEntry[]>(() => readStorage('workout-history', []))
   const [historyExercise, setHistoryExercise] = useState<string | null>(null)
@@ -187,9 +293,16 @@ function App() {
   // Day Focus & Selected Muscle Groups State
   const [dayMuscles, setDayMuscles] = useState<Record<number, string[]>>(() => readStorage('workout-day-muscles', initialDayMuscles))
   const [dayFocuses, setDayFocuses] = useState<Record<number, string>>(() => readStorage('workout-day-focuses', initialDayFocuses))
-  const [daySearchFilter, setDaySearchFilter] = useState('')
   const [showDayPicker, setShowDayPicker] = useState(true)
-  const [applyToAllWeeks, setApplyToAllWeeks] = useState(false)
+  const [applyToAllWeeks, setApplyToAllWeeks] = useState(() => readStorage('workout-apply-to-all-weeks', false))
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'error'>('saved')
+  const [workoutVideoUrl, setWorkoutVideoUrl] = useState<string | null>(null)
+  const [workoutVideoName, setWorkoutVideoName] = useState('')
+  const [videoExporting, setVideoExporting] = useState(false)
+  const [videoExportMessage, setVideoExportMessage] = useState('')
+  const workoutVideoRef = useRef<HTMLVideoElement>(null)
+  const videoRecorderRef = useRef<MediaRecorder | null>(null)
+  const videoExportCancelledRef = useRef(false)
 
   // Template Management State
   const [templates, setTemplates] = useState<MuscleTemplate[]>(() => readStorage('workout-main-templates', defaultTemplates))
@@ -198,7 +311,7 @@ function App() {
   // Modal / Search States
   const [showApplyModal, setShowApplyModal] = useState(false)
   const [selectedApplyTemplateIds, setSelectedApplyTemplateIds] = useState<string[]>([])
-  const [excludedApplyExerciseKeys, setExcludedApplyExerciseKeys] = useState<Record<string, boolean>>({})
+  const [selectedApplyExerciseKeys, setSelectedApplyExerciseKeys] = useState<Record<string, boolean>>({})
   const [showAddMuscleModal, setShowAddMuscleModal] = useState(false)
   const [newMuscleNameInput, setNewMuscleNameInput] = useState('')
   const [deleteConfirmTemplate, setDeleteConfirmTemplate] = useState<MuscleTemplate | null>(null)
@@ -210,6 +323,19 @@ function App() {
 
   const keyFor = (week: string, dayIndex: number, exerciseIndex: number) => `${week}-${dayIndex}-${exerciseIndex}`
   const currentKey = (exerciseIndex: number) => keyFor(selectedWeek, selectedDay, exerciseIndex)
+  const currentSlotVisibilityKey = `${selectedWeek}-${selectedDay}`
+  const muscleFor = (exercise: Exercise, week: string, dayIndex: number, exerciseIndex: number) =>
+    inferExerciseMuscle(names[keyFor(week, dayIndex, exerciseIndex)] ?? exercise.name, exerciseMuscles[keyFor(week, dayIndex, exerciseIndex)] ?? exercise.muscle)
+  const exerciseOrderFor = (week: string, dayIndex: number) => {
+    const slots = workoutDays[dayIndex].exercises.map((_, index) => index)
+    const savedOrder = exerciseOrders[`${week}-${dayIndex}`]
+    if (!Array.isArray(savedOrder)) return slots
+    const validOrder = savedOrder.filter((index, position) =>
+      Number.isInteger(index) && slots.includes(index) && savedOrder.indexOf(index) === position
+    )
+    return [...validOrder, ...slots.filter((index) => !validOrder.includes(index))]
+  }
+  const currentExerciseOrder = exerciseOrderFor(selectedWeek, selectedDay)
 
   const settingsFor = (exercise: Exercise, week: string, dayIndex: number, exerciseIndex: number) => {
     const override = overrides[keyFor(week, dayIndex, exerciseIndex)]
@@ -225,16 +351,23 @@ function App() {
     return Array.isArray(value) ? [...value, ...emptyReps()].slice(0, 5) : value ? [String(value), '', '', '', ''] : emptyReps()
   }
 
-  const displayName = (exercise: Exercise, index: number) => names[currentKey(index)] ?? exercise.name
-  const volumeFor = (exercise: Exercise, week: string, dayIndex: number, exerciseIndex: number) => {
-    const settings = settingsFor(exercise, week, dayIndex, exerciseIndex)
-    return recordsFor(week, dayIndex, exerciseIndex).reduce((sum, value) => sum + Number(value || 0), 0) * Number(settings.weight || 0)
+  const setWeightsFor = (week: string, dayIndex: number, exerciseIndex: number) => {
+    const stored = setWeights[keyFor(week, dayIndex, exerciseIndex)]
+    const defaultWeight = settingsFor(workoutDays[dayIndex].exercises[exerciseIndex], week, dayIndex, exerciseIndex).weight
+    return Array.from({ length: 5 }, (_, index) => Array.isArray(stored) ? (stored[index] ?? defaultWeight) : defaultWeight)
   }
 
-  const totalSummary = weeks.map((week) => muscleGroups.map((muscle) => workoutDays.reduce((sum, workoutDay, dayIndex) => sum + workoutDay.exercises.reduce((daySum, exercise, exerciseIndex) => daySum + (exercise.muscle === muscle ? volumeFor(exercise, week, dayIndex, exerciseIndex) : 0), 0), 0)))
+  const displayName = (exercise: Exercise, index: number) => names[currentKey(index)] ?? exercise.name
+  const volumeFor = (_exercise: Exercise, week: string, dayIndex: number, exerciseIndex: number) => {
+    const exerciseReps = recordsFor(week, dayIndex, exerciseIndex)
+    const exerciseWeights = setWeightsFor(week, dayIndex, exerciseIndex)
+    return exerciseReps.reduce((sum, value, setIndex) => sum + Number(value || 0) * Number(exerciseWeights[setIndex] || 0), 0)
+  }
+
+  const totalSummary = weeks.map((week) => muscleGroups.map((muscle) => workoutDays.reduce((sum, workoutDay, dayIndex) => sum + workoutDay.exercises.reduce((daySum, exercise, exerciseIndex) => daySum + (muscleFor(exercise, week, dayIndex, exerciseIndex) === muscle ? volumeFor(exercise, week, dayIndex, exerciseIndex) : 0), 0), 0)))
   const summaryTotals = muscleGroups.map((_, index) => totalSummary.reduce((sum, week) => sum + week[index], 0))
 
-  const getHistoryForExercise = (exerciseName: string | null) => {
+  const getHistoryForExercise = (exerciseName: string | null, includeAllWeeks = false) => {
     if (!exerciseName || !exerciseName.trim()) return []
     const targetName = exerciseName.trim().toLowerCase()
     const map = new Map<string, HistoryEntry>()
@@ -248,11 +381,10 @@ function App() {
           if (name.toLowerCase() === targetName) {
             const repsArr = recordsFor(w, dayIdx, exIdx)
             const settings = settingsFor(ex, w, dayIdx, exIdx)
-            const hasReps = repsArr.some((r) => r.trim() !== '')
-            const hasWeight = settings.weight.trim() !== ''
+            const perSetWeights = setWeightsFor(w, dayIdx, exIdx)
             const isDone = !!completed[k]
 
-            if (hasReps || hasWeight || isDone) {
+            if (isDone) {
               const entryKey = `${w}-${wDay.title}`
               map.set(entryKey, {
                 id: k,
@@ -262,8 +394,10 @@ function App() {
                 day: wDay.title,
                 sets: settings.sets,
                 weight: settings.weight,
-                unit: settings.unit as 'kg' | 'lb',
-                reps: repsArr
+                setWeights: perSetWeights,
+                unit: settings.unit,
+                reps: repsArr,
+                completed: true
               })
             }
           }
@@ -285,73 +419,639 @@ function App() {
     const getWeekNum = (w: string) => parseInt(w.replace(/\D/g, ''), 10) || 0
 
     const priorEntries = list.filter((e) => getWeekNum(e.week) <= currentWeekNum)
-    const candidateList = priorEntries.length > 0 ? priorEntries : list
+    const candidateList = includeAllWeeks ? list : priorEntries.length > 0 ? priorEntries : list
 
     candidateList.sort((a, b) => getWeekNum(b.week) - getWeekNum(a.week))
-    return candidateList.slice(0, 3)
+    return includeAllWeeks ? candidateList : candidateList.slice(0, 3)
   }
 
-  const selectedHistory = getHistoryForExercise(historyExercise)
+  const allHistoryForExercise = getHistoryForExercise(historyExercise, true)
+  const allExerciseOccurrences = (() => {
+    if (!historyExercise) return []
+    const occurrences: HistoryEntry[] = []
+    const seenWeekDays = new Set<string>()
+
+    weeks.forEach((week) => {
+      workoutDays.forEach((workoutDay, dayIndex) => {
+        workoutDay.exercises.forEach((exercise, exerciseIndex) => {
+          const key = keyFor(week, dayIndex, exerciseIndex)
+          const name = (names[key] ?? exercise.name).trim()
+          if (name.toLowerCase() !== historyExercise.trim().toLowerCase()) return
+
+          const occurrenceKey = `${week}-${workoutDay.title}`
+          seenWeekDays.add(occurrenceKey)
+          const completedEntry = allHistoryForExercise.find((entry) => entry.week === week && entry.day === workoutDay.title)
+          if (completedEntry) {
+            occurrences.push({ ...completedEntry, completed: true })
+            return
+          }
+
+          const settings = settingsFor(exercise, week, dayIndex, exerciseIndex)
+          occurrences.push({
+            id: `planned-${key}`,
+            name,
+            date: '',
+            week,
+            day: workoutDay.title,
+            sets: settings.sets,
+            weight: '',
+            setWeights: [],
+            unit: settings.unit,
+            reps: [],
+            completed: false
+          })
+        })
+      })
+    })
+
+    allHistoryForExercise.forEach((entry) => {
+      if (!seenWeekDays.has(`${entry.week}-${entry.day}`)) occurrences.push({ ...entry, completed: true })
+    })
+
+    return occurrences.sort((left, right) => {
+      const weekDifference = Number(right.week.replace(/\D/g, '')) - Number(left.week.replace(/\D/g, ''))
+      return weekDifference || right.day.localeCompare(left.day, 'en')
+    })
+  })()
+  const historyVolumeFor = (entry: HistoryEntry) => entry.reps.reduce((total, rep, index) => {
+    const weight = entry.setWeights?.[index] ?? entry.weight
+    return total + Number(rep || 0) * Number(weight || 0)
+  }, 0)
+  const historyChartData = weeks.map((week) => {
+    const weekEntries = allHistoryForExercise.filter((item) => item.week === week)
+    const entry = weekEntries
+      .sort((a, b) => Number(b.weight || 0) - Number(a.weight || 0) || Number(b.sets || 0) - Number(a.sets || 0))[0]
+    const setWeightValues = entry?.setWeights?.map((weight) => Number(weight || 0)) ?? []
+    return {
+      week,
+      entry,
+      weight: Math.max(Number(entry?.weight || 0), ...setWeightValues),
+      sets: Number(entry?.sets || 0),
+      volume: weekEntries.reduce((total, historyEntry) => total + historyVolumeFor(historyEntry), 0)
+    }
+  })
+  const maxHistoryWeight = Math.max(1, ...historyChartData.map((item) => item.weight))
+  const maxHistorySets = Math.max(1, ...historyChartData.map((item) => item.sets))
+  const maxHistoryVolume = Math.max(1, ...historyChartData.map((item) => item.volume))
+  const savedWeekExerciseCount = workoutDays.reduce((total, workoutDay, dayIndex) => total + workoutDay.exercises.reduce((dayTotal, exercise, exerciseIndex) => {
+    const key = keyFor(selectedWeek, dayIndex, exerciseIndex)
+    return dayTotal + ((names[key] ?? exercise.name).trim() ? 1 : 0)
+  }, 0), 0)
   const configuredIndices = day.exercises
     .map((exercise, index) => ({ exercise, index }))
     .filter(({ exercise, index }) => displayName(exercise, index).trim() !== '')
     .map(({ index }) => index)
 
   const configuredCount = configuredIndices.length
+  const emptyExerciseIndices = currentExerciseOrder.filter((index) => !displayName(day.exercises[index], index).trim())
+  const visibleEmptySlotCount = Math.min(visibleEmptySlots[currentSlotVisibilityKey] ?? emptyExerciseIndices.length, emptyExerciseIndices.length)
+  const visibleEmptyIndexSet = new Set(emptyExerciseIndices.slice(0, visibleEmptySlotCount))
+  const displayedExerciseOrder = currentExerciseOrder.filter((index) =>
+    displayName(day.exercises[index], index).trim() !== '' || visibleEmptyIndexSet.has(index)
+  )
+  const totalTargetSets = configuredIndices.reduce((total, index) => {
+    const target = Number(settingsFor(day.exercises[index], selectedWeek, selectedDay, index).sets)
+    return total + (Number.isFinite(target) ? target : 0)
+  }, 0)
   const completedCount = configuredIndices.filter((index) => !!completed[currentKey(index)]).length
   const isAllCompleted = configuredCount > 0 && configuredIndices.every((index) => !!completed[currentKey(index)])
 
-  // Save Effects
-  useEffect(() => localStorage.setItem('workout-reps', JSON.stringify(reps)), [reps])
-  useEffect(() => localStorage.setItem('workout-overrides', JSON.stringify(overrides)), [overrides])
-  useEffect(() => localStorage.setItem('workout-names', JSON.stringify(names)), [names])
-  useEffect(() => localStorage.setItem('workout-memos', JSON.stringify(memos)), [memos])
-  useEffect(() => localStorage.setItem('workout-completed', JSON.stringify(completed)), [completed])
-  useEffect(() => localStorage.setItem('workout-history', JSON.stringify(history)), [history])
-  useEffect(() => localStorage.setItem('workout-main-templates', JSON.stringify(templates)), [templates])
-  useEffect(() => localStorage.setItem('workout-day-muscles', JSON.stringify(dayMuscles)), [dayMuscles])
-  useEffect(() => localStorage.setItem('workout-day-focuses', JSON.stringify(dayFocuses)), [dayFocuses])
+  const getSavedValues = (): Record<string, unknown> => ({
+      'workout-reps': reps,
+      'workout-set-weights': setWeights,
+      'workout-overrides': overrides,
+      'workout-names': names,
+      'workout-exercise-muscles': exerciseMuscles,
+      'workout-memos': memos,
+      'workout-hidden-memos': hiddenMemoFields,
+      'workout-completed': completed,
+      'workout-history': history,
+      'workout-main-templates': templates,
+      'workout-day-muscles': dayMuscles,
+      'workout-day-focuses': dayFocuses,
+      'workout-exercise-orders': exerciseOrders,
+      'workout-visible-empty-slots': visibleEmptySlots,
+      'workout-saved-routines': savedRoutines,
+      'workout-active-view': activeView,
+      'workout-selected-week': selectedWeek,
+      'workout-selected-day': selectedDay,
+      'workout-apply-to-all-weeks': applyToAllWeeks,
+  })
+
+  const persistAppData = (savedValues: Record<string, unknown>) => {
+    try {
+      Object.entries(savedValues).forEach(([key, value]) => localStorage.setItem(key, JSON.stringify(value)))
+      setSaveStatus('saved')
+      return true
+    } catch {
+      setSaveStatus('error')
+      return false
+    }
+  }
+
+  const saveAppData = () => {
+    persistAppData(getSavedValues())
+  }
+
+  useEffect(() => {
+    persistAppData(getSavedValues())
+  }, [reps, setWeights, overrides, names, exerciseMuscles, memos, hiddenMemoFields, completed, history, templates, dayMuscles, dayFocuses, exerciseOrders, visibleEmptySlots, savedRoutines, activeView, selectedWeek, selectedDay, applyToAllWeeks])
+
+  const buildRoutineForWeek = (week: string, name: string): SavedRoutine => ({
+    id: `routine-${Date.now()}`,
+    name,
+    createdAt: formatDate(),
+    days: workoutDays.map((workoutDay, dayIndex) => ({
+      focus: dayFocuses[dayIndex] ?? workoutDay.focus,
+      muscles: [...(dayMuscles[dayIndex] ?? initialDayMuscles[dayIndex] ?? [])],
+      order: exerciseOrderFor(week, dayIndex),
+      exercises: workoutDay.exercises.map((exercise, exerciseIndex) => {
+        const key = keyFor(week, dayIndex, exerciseIndex)
+        const settings = settingsFor(exercise, week, dayIndex, exerciseIndex)
+        return {
+          name: names[key] ?? exercise.name,
+          muscle: exerciseMuscles[key] ?? exercise.muscle,
+          sets: settings.sets,
+          weight: settings.weight,
+          setWeights: setWeightsFor(week, dayIndex, exerciseIndex),
+          unit: settings.unit
+        }
+      })
+    }))
+  })
+
+  const applyRoutineToWeeks = (routine: SavedRoutine, targetWeeks: string[]) => {
+    const nextNames = { ...names }
+    const nextExerciseMuscles = { ...exerciseMuscles }
+    const nextOverrides = { ...overrides }
+    const nextSetWeights = { ...setWeights }
+    const nextOrders = { ...exerciseOrders }
+    const nextDayMuscles = { ...dayMuscles }
+    const nextDayFocuses = { ...dayFocuses }
+
+    routine.days.forEach((routineDay, dayIndex) => {
+      if (!workoutDays[dayIndex]) return
+      nextDayMuscles[dayIndex] = [...routineDay.muscles]
+      nextDayFocuses[dayIndex] = routineDay.focus
+      targetWeeks.forEach((week) => {
+        routineDay.exercises.forEach((routineExercise, exerciseIndex) => {
+          if (!workoutDays[dayIndex].exercises[exerciseIndex]) return
+          const key = keyFor(week, dayIndex, exerciseIndex)
+          nextNames[key] = routineExercise.name
+          nextExerciseMuscles[key] = routineExercise.muscle
+          nextOverrides[key] = {
+            sets: routineExercise.sets,
+            weight: routineExercise.weight,
+            unit: routineExercise.unit
+          }
+          nextSetWeights[key] = routineExercise.setWeights ?? emptyReps().map(() => routineExercise.weight)
+        })
+        nextOrders[`${week}-${dayIndex}`] = [...routineDay.order]
+      })
+    })
+
+    setNames(nextNames)
+    setExerciseMuscles(nextExerciseMuscles)
+    setOverrides(nextOverrides)
+    setSetWeights(nextSetWeights)
+    setExerciseOrders(nextOrders)
+    setDayMuscles(nextDayMuscles)
+    setDayFocuses(nextDayFocuses)
+  }
+
+  const saveCurrentRoutine = () => {
+    const name = routineNameInput.trim()
+    if (!name) return
+    const routine = buildRoutineForWeek(selectedWeek, name)
+    setSavedRoutines((current) => [routine, ...current])
+    setSelectedSavedRoutineId(routine.id)
+    setRoutineNameInput('')
+  }
+
+  const copySelectedWeekToChosenWeeks = () => {
+    if (routineTargetWeeks.length === 0) return
+    const targetLabel = [...routineTargetWeeks].sort((a, b) => weeks.indexOf(a) - weeks.indexOf(b)).join(', ')
+    if (!window.confirm(`${selectedWeek} 루틴을 ${targetLabel}에 적용합니다. 선택한 주차의 운동 계획만 바뀌고 반복수와 완료 기록은 유지됩니다. 계속할까요?`)) return
+    applyRoutineToWeeks(buildRoutineForWeek(selectedWeek, `${selectedWeek} 루틴`), routineTargetWeeks)
+    setShowRoutineWeekPicker(false)
+  }
+
+  const toggleRoutineTargetWeek = (week: string) => {
+    setRoutineTargetWeeks((current) => current.includes(week)
+      ? current.filter((targetWeek) => targetWeek !== week)
+      : [...current, week])
+  }
+
+  const applySelectedSavedRoutine = () => {
+    const routine = savedRoutines.find((item) => item.id === selectedSavedRoutineId)
+    if (!routine || !window.confirm(`저장된 '${routine.name}' 루틴을 ${selectedWeek}에 적용합니다. 해당 주차의 운동 계획을 덮어씁니다. 계속할까요?`)) return
+    applyRoutineToWeeks(routine, [selectedWeek])
+  }
+
+  const deleteSelectedSavedRoutine = () => {
+    const routine = savedRoutines.find((item) => item.id === selectedSavedRoutineId)
+    if (!routine || !window.confirm(`'${routine.name}' 저장 루틴을 삭제할까요?`)) return
+    setSavedRoutines((current) => current.filter((item) => item.id !== routine.id))
+    setSelectedSavedRoutineId('')
+  }
+
+  const reorderExerciseSlots = (sourceSlot: number, targetSlot: number) => {
+    if (sourceSlot === targetSlot) return
+    const targetWeeks = applyToAllWeeks ? weeks : [selectedWeek]
+    setExerciseOrders((current) => {
+      const next = { ...current }
+      targetWeeks.forEach((week) => {
+        const orderKey = `${week}-${selectedDay}`
+        const order = [...(current[orderKey] ?? workoutDays[selectedDay].exercises.map((_, index) => index))]
+        const sourcePosition = order.indexOf(sourceSlot)
+        const targetPosition = order.indexOf(targetSlot)
+        if (sourcePosition < 0 || targetPosition < 0) return
+        const [movedSlot] = order.splice(sourcePosition, 1)
+        order.splice(targetPosition, 0, movedSlot)
+        next[orderKey] = order
+      })
+      return next
+    })
+  }
+
+  const moveExerciseToDay = (sourceDayIndex: number, sourceSlot: number, targetDayIndex: number, requestedTargetSlot?: number) => {
+    if (sourceDayIndex === targetDayIndex) return
+
+    const targetWeeks = applyToAllWeeks ? weeks : [selectedWeek]
+    const moves: Array<{ week: string; sourceKey: string; targetKey: string; sourceName: string; muscle: string; targetSlot: number; sets: string; weight: string; unit: string }> = []
+
+    for (const week of targetWeeks) {
+      const sourceKey = keyFor(week, sourceDayIndex, sourceSlot)
+      const sourceName = names[sourceKey] ?? workoutDays[sourceDayIndex].exercises[sourceSlot].name
+      if (!sourceName.trim()) continue
+
+      const targetSlots = workoutDays[targetDayIndex].exercises.map((_, index) => index)
+      const targetSlot = requestedTargetSlot !== undefined
+        ? targetSlots.find((index) => index === requestedTargetSlot && !(names[keyFor(week, targetDayIndex, index)] ?? workoutDays[targetDayIndex].exercises[index].name).trim())
+        : targetSlots.find((index) => {
+        const key = keyFor(week, targetDayIndex, index)
+        const currentName = names[key] ?? workoutDays[targetDayIndex].exercises[index].name
+        return currentName.trim() === ''
+      })
+
+      if (targetSlot === undefined) {
+        alert(`${workoutDays[targetDayIndex].title}에 빈 운동 칸이 부족합니다. 기존 운동은 변경하지 않았습니다.`)
+        return
+      }
+
+      const settings = settingsFor(workoutDays[sourceDayIndex].exercises[sourceSlot], week, sourceDayIndex, sourceSlot)
+      moves.push({
+        week,
+        sourceKey,
+        targetKey: keyFor(week, targetDayIndex, targetSlot),
+        sourceName,
+        muscle: muscleFor(workoutDays[sourceDayIndex].exercises[sourceSlot], week, sourceDayIndex, sourceSlot),
+        targetSlot,
+        sets: settings.sets,
+        weight: settings.weight,
+        unit: settings.unit
+      })
+    }
+
+    if (moves.length === 0) return
+
+    const nextNames = { ...names }
+    const nextExerciseMuscles = { ...exerciseMuscles }
+    const nextOverrides = { ...overrides }
+    const nextReps = { ...reps }
+    const nextMemos = { ...memos }
+    const nextCompleted = { ...completed }
+    const nextOrders = { ...exerciseOrders }
+
+    moves.forEach(({ week, sourceKey, targetKey, sourceName, muscle, targetSlot, sets, weight, unit }) => {
+      nextNames[sourceKey] = ''
+      nextNames[targetKey] = sourceName
+      nextExerciseMuscles[sourceKey] = ''
+      nextExerciseMuscles[targetKey] = muscle
+      nextOverrides[targetKey] = { sets, weight, unit: unit === 'lb' ? 'lb' : 'kg' }
+      nextOverrides[sourceKey] = { sets: '', weight: '', unit: 'kg' }
+      nextReps[targetKey] = Array.isArray(reps[sourceKey]) ? [...reps[sourceKey]] : recordsFor(week, sourceDayIndex, sourceSlot)
+      nextReps[sourceKey] = emptyReps()
+      nextMemos[targetKey] = memos[sourceKey] ?? ''
+      nextMemos[sourceKey] = ''
+      nextCompleted[targetKey] = !!completed[sourceKey]
+      nextCompleted[sourceKey] = false
+
+      const targetOrderKey = `${week}-${targetDayIndex}`
+      const targetOrder = [...(nextOrders[targetOrderKey] ?? workoutDays[targetDayIndex].exercises.map((_, index) => index))]
+      const currentNameForSlot = (slot: number) => {
+        const key = keyFor(week, targetDayIndex, slot)
+        return slot === targetSlot ? sourceName : (names[key] ?? workoutDays[targetDayIndex].exercises[slot].name)
+      }
+      const targetPosition = targetOrder.indexOf(targetSlot)
+      if (targetPosition >= 0) targetOrder.splice(targetPosition, 1)
+      const lastConfiguredPosition = targetOrder.reduce((last, slot, position) => currentNameForSlot(slot).trim() ? position : last, -1)
+      targetOrder.splice(lastConfiguredPosition + 1, 0, targetSlot)
+      nextOrders[targetOrderKey] = targetOrder
+    })
+
+    setNames(nextNames)
+    setExerciseMuscles(nextExerciseMuscles)
+    setOverrides(nextOverrides)
+    setReps(nextReps)
+    setMemos(nextMemos)
+    setCompleted(nextCompleted)
+    setExerciseOrders(nextOrders)
+  }
+
+  const swapExercisesBetweenDays = (sourceDayIndex: number, sourceSlot: number, targetDayIndex: number, targetSlot: number) => {
+    const targetWeeks = applyToAllWeeks ? weeks : [selectedWeek]
+    const nextNames = { ...names }
+    const nextExerciseMuscles = { ...exerciseMuscles }
+    const nextOverrides = { ...overrides }
+    const nextReps = { ...reps }
+    const nextMemos = { ...memos }
+    const nextCompleted = { ...completed }
+
+    targetWeeks.forEach((week) => {
+      const sourceKey = keyFor(week, sourceDayIndex, sourceSlot)
+      const targetKey = keyFor(week, targetDayIndex, targetSlot)
+      const sourceExercise = workoutDays[sourceDayIndex].exercises[sourceSlot]
+      const targetExercise = workoutDays[targetDayIndex].exercises[targetSlot]
+      const sourceName = names[sourceKey] ?? sourceExercise.name
+      const targetName = names[targetKey] ?? targetExercise.name
+      const sourceMuscle = muscleFor(sourceExercise, week, sourceDayIndex, sourceSlot)
+      const targetMuscle = muscleFor(targetExercise, week, targetDayIndex, targetSlot)
+      const sourceSettings = settingsFor(sourceExercise, week, sourceDayIndex, sourceSlot)
+      const targetSettings = settingsFor(targetExercise, week, targetDayIndex, targetSlot)
+
+      nextNames[sourceKey] = targetName
+      nextNames[targetKey] = sourceName
+      nextExerciseMuscles[sourceKey] = targetMuscle
+      nextExerciseMuscles[targetKey] = sourceMuscle
+      nextOverrides[sourceKey] = { ...targetSettings }
+      nextOverrides[targetKey] = { ...sourceSettings }
+      nextReps[sourceKey] = recordsFor(week, targetDayIndex, targetSlot)
+      nextReps[targetKey] = recordsFor(week, sourceDayIndex, sourceSlot)
+      nextMemos[sourceKey] = memos[targetKey] ?? ''
+      nextMemos[targetKey] = memos[sourceKey] ?? ''
+      nextCompleted[sourceKey] = !!completed[targetKey]
+      nextCompleted[targetKey] = !!completed[sourceKey]
+    })
+
+    setNames(nextNames)
+    setExerciseMuscles(nextExerciseMuscles)
+    setOverrides(nextOverrides)
+    setReps(nextReps)
+    setMemos(nextMemos)
+    setCompleted(nextCompleted)
+  }
+
+  const swapWorkoutDays = (sourceDayIndex: number, targetDayIndex: number) => {
+    if (sourceDayIndex === targetDayIndex || sourceDayIndex > 4 || targetDayIndex > 4) return
+
+    const nextNames = { ...names }
+    const nextExerciseMuscles = { ...exerciseMuscles }
+    const nextOverrides = { ...overrides }
+    const nextReps = { ...reps }
+    const nextMemos = { ...memos }
+    const nextCompleted = { ...completed }
+    const nextOrders = { ...exerciseOrders }
+
+    weeks.forEach((week) => {
+      workoutDays[sourceDayIndex].exercises.forEach((sourceExercise, slot) => {
+        const targetExercise = workoutDays[targetDayIndex].exercises[slot]
+        const sourceKey = keyFor(week, sourceDayIndex, slot)
+        const targetKey = keyFor(week, targetDayIndex, slot)
+        const sourceName = names[sourceKey] ?? sourceExercise.name
+        const targetName = names[targetKey] ?? targetExercise.name
+        const sourceMuscle = muscleFor(sourceExercise, week, sourceDayIndex, slot)
+        const targetMuscle = muscleFor(targetExercise, week, targetDayIndex, slot)
+        const sourceSettings = settingsFor(sourceExercise, week, sourceDayIndex, slot)
+        const targetSettings = settingsFor(targetExercise, week, targetDayIndex, slot)
+
+        nextNames[sourceKey] = targetName
+        nextNames[targetKey] = sourceName
+        nextExerciseMuscles[sourceKey] = targetMuscle
+        nextExerciseMuscles[targetKey] = sourceMuscle
+        nextOverrides[sourceKey] = { ...targetSettings }
+        nextOverrides[targetKey] = { ...sourceSettings }
+        nextReps[sourceKey] = recordsFor(week, targetDayIndex, slot)
+        nextReps[targetKey] = recordsFor(week, sourceDayIndex, slot)
+        nextMemos[sourceKey] = memos[targetKey] ?? ''
+        nextMemos[targetKey] = memos[sourceKey] ?? ''
+        nextCompleted[sourceKey] = !!completed[targetKey]
+        nextCompleted[targetKey] = !!completed[sourceKey]
+      })
+
+      const sourceOrderKey = `${week}-${sourceDayIndex}`
+      const targetOrderKey = `${week}-${targetDayIndex}`
+      nextOrders[sourceOrderKey] = exerciseOrderFor(week, targetDayIndex)
+      nextOrders[targetOrderKey] = exerciseOrderFor(week, sourceDayIndex)
+    })
+
+    const nextDayMuscles = { ...dayMuscles }
+    const nextDayFocuses = { ...dayFocuses }
+    nextDayMuscles[sourceDayIndex] = dayMuscles[targetDayIndex] ?? initialDayMuscles[targetDayIndex]
+    nextDayMuscles[targetDayIndex] = dayMuscles[sourceDayIndex] ?? initialDayMuscles[sourceDayIndex]
+    nextDayFocuses[sourceDayIndex] = dayFocuses[targetDayIndex] ?? initialDayFocuses[targetDayIndex]
+    nextDayFocuses[targetDayIndex] = dayFocuses[sourceDayIndex] ?? initialDayFocuses[sourceDayIndex]
+
+    setNames(nextNames)
+    setExerciseMuscles(nextExerciseMuscles)
+    setOverrides(nextOverrides)
+    setReps(nextReps)
+    setMemos(nextMemos)
+    setCompleted(nextCompleted)
+    setExerciseOrders(nextOrders)
+    setDayMuscles(nextDayMuscles)
+    setDayFocuses(nextDayFocuses)
+  }
+
+  const handleWorkoutDayDragStart = (event: React.PointerEvent<HTMLElement>, sourceDayIndex: number) => {
+    if (sourceDayIndex > 4) return
+    event.preventDefault()
+    setDraggedWorkoutDayIndex(sourceDayIndex)
+
+    const getTargetDay = (pointerEvent: PointerEvent) => {
+      const tab = document.elementFromPoint(pointerEvent.clientX, pointerEvent.clientY)?.closest<HTMLElement>('.day-tabs [data-day-index]')
+      const targetDay = Number(tab?.dataset.dayIndex)
+      return Number.isInteger(targetDay) && targetDay <= 4 ? targetDay : null
+    }
+    const finishDrag = (pointerEvent: PointerEvent, shouldSwap: boolean) => {
+      const targetDay = getTargetDay(pointerEvent)
+      if (shouldSwap && targetDay !== null && targetDay !== sourceDayIndex) {
+        swapWorkoutDays(sourceDayIndex, targetDay)
+        setSelectedDay(targetDay)
+      }
+      window.removeEventListener('pointermove', handlePointerMove)
+      window.removeEventListener('pointerup', handlePointerUp)
+      window.removeEventListener('pointercancel', handlePointerCancel)
+      setDraggedWorkoutDayIndex(null)
+      setDropTargetDay(null)
+    }
+    const handlePointerMove = (pointerEvent: PointerEvent) => setDropTargetDay(getTargetDay(pointerEvent))
+    const handlePointerUp = (pointerEvent: PointerEvent) => finishDrag(pointerEvent, true)
+    const handlePointerCancel = (pointerEvent: PointerEvent) => finishDrag(pointerEvent, false)
+
+    window.addEventListener('pointermove', handlePointerMove)
+    window.addEventListener('pointerup', handlePointerUp)
+    window.addEventListener('pointercancel', handlePointerCancel)
+  }
+
+  const handleExerciseDragStart = (event: React.PointerEvent<HTMLButtonElement>, sourceSlot: number) => {
+    event.preventDefault()
+    setDraggedExerciseIndex(sourceSlot)
+    setDraggedExerciseDayIndex(selectedDay)
+    setDropTargetIndex(sourceSlot)
+
+    const getTargetRow = (pointerEvent: PointerEvent) => {
+      const row = document.elementFromPoint(pointerEvent.clientX, pointerEvent.clientY)?.closest<HTMLElement>('[data-exercise-index]')
+      if (!row) return null
+      const dayIndex = Number(row.dataset.dayIndex)
+      const slot = Number(row.dataset.exerciseIndex)
+      return Number.isInteger(dayIndex) && Number.isInteger(slot) ? { dayIndex, slot } : null
+    }
+    const getTargetDay = (pointerEvent: PointerEvent) => {
+      const target = document.elementFromPoint(pointerEvent.clientX, pointerEvent.clientY)
+      const dayElement = target?.closest<HTMLElement>('[data-day-index]')
+      const targetDay = Number(dayElement?.dataset.dayIndex)
+      return Number.isInteger(targetDay) ? targetDay : null
+    }
+    const isOverDayTab = (pointerEvent: PointerEvent) =>
+      document.elementFromPoint(pointerEvent.clientX, pointerEvent.clientY)?.closest('.day-tabs [data-day-index]') !== null
+    const finishDrag = (pointerEvent: PointerEvent, shouldReorder: boolean) => {
+      const targetDay = getTargetDay(pointerEvent)
+      const targetRow = getTargetRow(pointerEvent)
+      if (shouldReorder && targetRow && targetRow.dayIndex !== selectedDay) {
+        const targetExercise = workoutDays[targetRow.dayIndex].exercises[targetRow.slot]
+        const targetKey = keyFor(selectedWeek, targetRow.dayIndex, targetRow.slot)
+        const targetName = names[targetKey] ?? targetExercise.name
+        if (targetName.trim()) swapExercisesBetweenDays(selectedDay, sourceSlot, targetRow.dayIndex, targetRow.slot)
+        else moveExerciseToDay(selectedDay, sourceSlot, targetRow.dayIndex, targetRow.slot)
+      } else if (shouldReorder && targetDay !== null && targetDay !== selectedDay) {
+        moveExerciseToDay(selectedDay, sourceSlot, targetDay)
+      } else if (shouldReorder && targetRow?.dayIndex === selectedDay) {
+        reorderExerciseSlots(sourceSlot, targetRow.slot)
+      }
+      window.removeEventListener('pointermove', handlePointerMove)
+      window.removeEventListener('pointerup', handlePointerUp)
+      window.removeEventListener('pointercancel', handlePointerCancel)
+      setDraggedExerciseIndex(null)
+      setDraggedExerciseDayIndex(null)
+      setDropTargetIndex(null)
+      setDropTargetDay(null)
+    }
+    const handlePointerMove = (pointerEvent: PointerEvent) => {
+      const targetRow = getTargetRow(pointerEvent)
+      setDropTargetIndex(targetRow?.slot ?? null)
+      setDropTargetDay(getTargetDay(pointerEvent))
+      if (isOverDayTab(pointerEvent)) {
+        const targetDay = getTargetDay(pointerEvent)
+        if (targetDay !== null && targetDay !== selectedDay) setSelectedDay(targetDay)
+      }
+    }
+    const handlePointerUp = (pointerEvent: PointerEvent) => finishDrag(pointerEvent, true)
+    const handlePointerCancel = (pointerEvent: PointerEvent) => finishDrag(pointerEvent, false)
+
+    window.addEventListener('pointermove', handlePointerMove)
+    window.addEventListener('pointerup', handlePointerUp)
+    window.addEventListener('pointercancel', handlePointerCancel)
+  }
+
+  const handleExerciseDragKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, slot: number, position: number) => {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+    const targetPosition = position + (event.key === 'ArrowUp' ? -1 : 1)
+    const targetSlot = currentExerciseOrder[targetPosition]
+    if (targetSlot === undefined || !displayName(day.exercises[targetSlot], targetSlot).trim()) return
+    event.preventDefault()
+    reorderExerciseSlots(slot, targetSlot)
+  }
 
   const updateRep = (index: number, setIndex: number, value: string) => setReps((current) => { const next = [...(current[currentKey(index)] ?? emptyReps())]; next[setIndex] = value; return { ...current, [currentKey(index)]: next } })
+  const updateSetWeight = (index: number, setIndex: number, value: string) => {
+    const key = currentKey(index)
+    const nextWeights = setWeightsFor(selectedWeek, selectedDay, index)
+    nextWeights[setIndex] = value
+    setSetWeights((current) => ({ ...current, [key]: nextWeights }))
+  }
+
+  const selectTemplateExerciseForSlot = (key: string, muscle: string, templateExercise: TemplateExercise) => {
+    setNames((current) => ({ ...current, [key]: templateExercise.name }))
+    setExerciseMuscles((current) => ({ ...current, [key]: muscle }))
+    setOverrides((current) => ({
+      ...current,
+      [key]: {
+        sets: templateExercise.sets.toString(),
+        weight: selectedWeek === 'W1' ? templateStartWeight(templateExercise) : '',
+        unit: 'kg'
+      }
+    }))
+    setActiveExercisePickerKey(null)
+  }
 
   const deleteDayExercise = (index: number) => {
     const key = currentKey(index)
+    const exercise = day.exercises[index]
+    const settings = settingsFor(exercise, selectedWeek, selectedDay, index)
+    setExerciseUndoStack((current) => [...current, {
+      week: selectedWeek,
+      dayIndex: selectedDay,
+      exerciseIndex: index,
+      name: displayName(exercise, index),
+      muscle: muscleFor(exercise, selectedWeek, selectedDay, index),
+      settings,
+      reps: recordsFor(selectedWeek, selectedDay, index),
+      setWeights: setWeightsFor(selectedWeek, selectedDay, index),
+      memo: memos[key] ?? '',
+      memoHidden: !!hiddenMemoFields[key],
+      completed: !!completed[key]
+    }].slice(-20))
     setNames((prev) => ({ ...prev, [key]: '' }))
     setOverrides((prev) => ({ ...prev, [key]: { sets: '', weight: '', unit: 'kg' } }))
+    setSetWeights((prev) => ({ ...prev, [key]: emptyReps() }))
     setReps((prev) => ({ ...prev, [key]: emptyReps() }))
     setMemos((prev) => ({ ...prev, [key]: '' }))
+    setHiddenMemoFields((prev) => ({ ...prev, [key]: false }))
     setCompleted((prev) => ({ ...prev, [key]: false }))
+    setVisibleEmptySlots((current) => ({
+      ...current,
+      [currentSlotVisibilityKey]: Math.max(current[currentSlotVisibilityKey] ?? 0, 1)
+    }))
+  }
+
+  const undoLastExerciseDelete = () => {
+    const snapshot = exerciseUndoStack[exerciseUndoStack.length - 1]
+    if (!snapshot) return
+    const key = keyFor(snapshot.week, snapshot.dayIndex, snapshot.exerciseIndex)
+    setNames((current) => ({ ...current, [key]: snapshot.name }))
+    setExerciseMuscles((current) => ({ ...current, [key]: snapshot.muscle }))
+    setOverrides((current) => ({ ...current, [key]: { ...snapshot.settings } }))
+    setReps((current) => ({ ...current, [key]: [...snapshot.reps] }))
+    setSetWeights((current) => ({ ...current, [key]: [...snapshot.setWeights] }))
+    setMemos((current) => ({ ...current, [key]: snapshot.memo }))
+    setHiddenMemoFields((current) => ({ ...current, [key]: snapshot.memoHidden }))
+    setCompleted((current) => ({ ...current, [key]: snapshot.completed }))
+    setSelectedWeek(snapshot.week)
+    setSelectedDay(snapshot.dayIndex)
+    setActiveView('workout')
+    setExerciseUndoStack((current) => current.slice(0, -1))
   }
 
   const clearUnusedExercises = () => {
-    const emptyIndices = day.exercises
-      .map((_, index) => index)
-      .filter((index) => displayName(day.exercises[index], index).trim() === '')
-
-    if (emptyIndices.length === 0) {
+    if (emptyExerciseIndices.length === 0) {
       alert('삭제할 빈 운동 슬롯이 없습니다.')
       return
     }
 
-    emptyIndices.forEach((index) => {
+    emptyExerciseIndices.forEach((index) => {
       deleteDayExercise(index)
     })
+    setVisibleEmptySlots((current) => ({ ...current, [currentSlotVisibilityKey]: 0 }))
   }
 
-  const copyFirstRepToAllSets = (index: number) => {
-    setReps((current) => {
-      const currentArr = current[currentKey(index)] ?? emptyReps()
-      const firstVal = currentArr[0]?.trim() || ''
-      if (!firstVal) {
-        alert('S1(1세트)에 반복 수를 먼저 입력해주세요.')
-        return current
-      }
-      return {
-        ...current,
-        [currentKey(index)]: [firstVal, firstVal, firstVal, firstVal, firstVal]
-      }
-    })
+  const addVisibleEmptySlot = () => {
+    setVisibleEmptySlots((current) => ({
+      ...current,
+      [currentSlotVisibilityKey]: Math.min((current[currentSlotVisibilityKey] ?? emptyExerciseIndices.length) + 1, emptyExerciseIndices.length)
+    }))
   }
+
   const updateSetting = (exercise: Exercise, index: number, field: 'sets' | 'weight' | 'unit', value: string) => setOverrides((current) => {
     const currentSettings = settingsFor(exercise, selectedWeek, selectedDay, index)
     return {
@@ -372,8 +1072,9 @@ function App() {
     const formattedDate = `${now.getFullYear()}년 ${now.getMonth() + 1}월 ${now.getDate()}일 (${daysOfWeek[now.getDay()]})`
     const engDate = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}.${String(now.getDate()).padStart(2, '0')} ${daysOfWeekEng[now.getDay()]}`
 
-    const activeExercises = day.exercises.filter((ex, idx) => displayName(ex, idx).trim() !== '')
-    const displayExercises = activeExercises.length > 0 ? activeExercises : day.exercises.filter((_, idx) => idx < 5)
+    const activeExerciseSlots = currentExerciseOrder.filter((index) => displayName(day.exercises[index], index).trim() !== '')
+    const displayExerciseSlots = activeExerciseSlots.length > 0 ? activeExerciseSlots : currentExerciseOrder.slice(0, 5)
+    const displayExercises = displayExerciseSlots.map((index) => day.exercises[index])
 
     const canvas = document.createElement('canvas')
     const context = canvas.getContext('2d')
@@ -507,7 +1208,7 @@ function App() {
 
       context.fillStyle = '#8a8b82'
       context.font = '600 13px "Malgun Gothic", sans-serif'
-      context.fillText(`${exercise.muscle || '일반'} · ${settings.sets || '-'}세트 @ ${settings.weight || '-'} ${settings.unit}`, cardPadding + 60, currentY + 56)
+      context.fillText(`${muscleFor(exercise, selectedWeek, selectedDay, idx) || '일반'} · ${settings.sets || '-'}세트 @ ${settings.weight || '-'} ${settings.unit}`, cardPadding + 60, currentY + 56)
 
       // Reps
       const repsText = record.length > 0 ? record.join(' / ') : '기록 없음'
@@ -545,6 +1246,191 @@ function App() {
     link.click()
   }
 
+  useEffect(() => () => {
+    if (workoutVideoUrl) URL.revokeObjectURL(workoutVideoUrl)
+  }, [workoutVideoUrl])
+
+  const handleWorkoutVideoChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    setWorkoutVideoUrl(URL.createObjectURL(file))
+    setWorkoutVideoName(file.name)
+    setVideoExportMessage('')
+  }
+
+  const drawWorkoutReportOverlay = (context: CanvasRenderingContext2D, width: number, height: number) => {
+    const scale = Math.max(0.65, Math.min(1.4, width / 1080))
+    const padding = 22 * scale
+    const rowHeight = 34 * scale
+    const slots = currentExerciseOrder.filter((index) => displayName(day.exercises[index], index).trim() !== '')
+    const rows = slots.slice(0, 6)
+    const panelWidth = Math.min(width * 0.9, 650 * scale)
+    const panelHeight = padding * 2 + 74 * scale + rows.length * rowHeight
+    const x = width * 0.045
+    const y = height * 0.055
+
+    context.save()
+    context.fillStyle = 'rgba(9, 10, 8, 0.84)'
+    context.beginPath()
+    context.roundRect(x, y, panelWidth, panelHeight, 14 * scale)
+    context.fill()
+    context.strokeStyle = 'rgba(255, 255, 255, 0.2)'
+    context.lineWidth = Math.max(1, scale)
+    context.stroke()
+
+    context.fillStyle = '#bde85a'
+    context.font = `700 ${12 * scale}px "Trebuchet MS", sans-serif`
+    context.fillText('LJH TRAINING LOG', x + padding, y + padding + 12 * scale)
+
+    context.fillStyle = '#ffffff'
+    context.font = `800 ${22 * scale}px "Malgun Gothic", sans-serif`
+    context.fillText(`${selectedWeek} ${day.title} · ${currentFocus}`, x + padding, y + padding + 42 * scale, panelWidth - padding * 2)
+
+    const volume = slots.reduce((total, index) => total + volumeFor(day.exercises[index], selectedWeek, selectedDay, index), 0)
+    context.fillStyle = '#f4cf58'
+    context.font = `700 ${13 * scale}px "Malgun Gothic", sans-serif`
+    context.fillText(`${completedCount}/${configuredCount} 운동 완료   ·   볼륨 ${volume.toLocaleString()}kg`, x + padding, y + padding + 64 * scale)
+
+    rows.forEach((index, rowIndex) => {
+      const exercise = day.exercises[index]
+      const rowY = y + padding + 88 * scale + rowIndex * rowHeight
+      const settings = settingsFor(exercise, selectedWeek, selectedDay, index)
+      const reps = recordsFor(selectedWeek, selectedDay, index).filter((rep) => rep.trim() !== '').join('/')
+      const details = reps ? `${settings.weight || '-'}${settings.unit} · ${reps}회` : `${settings.sets || '-'}세트 · 기록 없음`
+
+      context.fillStyle = completed[currentKey(index)] ? '#bde85a' : 'rgba(255, 255, 255, 0.1)'
+      context.beginPath()
+      context.roundRect(x + padding, rowY - 15 * scale, 5 * scale, 20 * scale, 3 * scale)
+      context.fill()
+      context.fillStyle = '#ffffff'
+      context.font = `700 ${14 * scale}px "Malgun Gothic", sans-serif`
+      context.fillText(displayName(exercise, index), x + padding + 14 * scale, rowY, panelWidth * 0.53)
+      context.fillStyle = '#d1d3cb'
+      context.font = `500 ${12 * scale}px "Malgun Gothic", sans-serif`
+      context.textAlign = 'right'
+      context.fillText(details, x + panelWidth - padding, rowY, panelWidth * 0.34)
+      context.textAlign = 'left'
+    })
+
+    if (slots.length > rows.length) {
+      context.fillStyle = '#d1d3cb'
+      context.font = `500 ${11 * scale}px "Malgun Gothic", sans-serif`
+      context.fillText(`외 ${slots.length - rows.length}개 운동`, x + padding, y + panelHeight - padding / 2)
+    }
+    context.restore()
+  }
+
+  const saveWorkoutVideo = async () => {
+    const video = workoutVideoRef.current
+    if (!video || !workoutVideoUrl || videoExporting) return
+    if (typeof MediaRecorder === 'undefined' || typeof HTMLCanvasElement.prototype.captureStream !== 'function') {
+      setVideoExportMessage('현재 브라우저는 영상 저장을 지원하지 않습니다. 최신 Chrome 또는 Edge를 이용해주세요.')
+      return
+    }
+
+    setVideoExporting(true)
+    videoExportCancelledRef.current = false
+    setVideoExportMessage('영상과 운동 기록을 합치는 중입니다...')
+
+    try {
+      if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+        await new Promise<void>((resolve, reject) => {
+          const timeout = window.setTimeout(() => reject(new Error('영상 읽기 시간이 초과됐습니다. MP4 또는 WebM 영상인지 확인해주세요.')), 15000)
+          video.addEventListener('loadeddata', () => {
+            window.clearTimeout(timeout)
+            resolve()
+          }, { once: true })
+          video.addEventListener('error', () => {
+            window.clearTimeout(timeout)
+            reject(new Error('영상을 읽을 수 없습니다. MP4 또는 WebM 영상을 선택해주세요.'))
+          }, { once: true })
+        })
+      }
+      if (videoExportCancelledRef.current) return
+      if (!video.videoWidth || !video.videoHeight) throw new Error('영상 크기를 확인할 수 없습니다. 다른 영상 파일을 선택해주세요.')
+
+      const maxDimension = 1920
+      const scale = Math.min(1, maxDimension / video.videoWidth, maxDimension / video.videoHeight)
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.round(video.videoWidth * scale))
+      canvas.height = Math.max(1, Math.round(video.videoHeight * scale))
+      const context = canvas.getContext('2d')
+      if (!context) throw new Error('영상 합성 화면을 만들 수 없습니다.')
+
+      const videoWithCapture = video as HTMLVideoElement & {
+        captureStream?: () => MediaStream
+        mozCaptureStream?: () => MediaStream
+      }
+      const sourceStream = videoWithCapture.captureStream?.() ?? videoWithCapture.mozCaptureStream?.()
+      if (!sourceStream) throw new Error('원본 영상의 오디오를 가져올 수 없습니다.')
+
+      const outputStream = canvas.captureStream(30)
+      sourceStream.getAudioTracks().forEach((track) => outputStream.addTrack(track))
+      const mimeType = [
+        'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+        'video/mp4;codecs=avc1.42E01E',
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm'
+      ]
+        .find((type) => MediaRecorder.isTypeSupported(type))
+      const recorder = mimeType ? new MediaRecorder(outputStream, { mimeType }) : new MediaRecorder(outputStream)
+      const chunks: BlobPart[] = []
+      videoRecorderRef.current = recorder
+
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) chunks.push(event.data)
+      }
+      recorder.onerror = () => {
+        setVideoExportMessage('영상 저장 중 오류가 발생했습니다. 다시 시도해주세요.')
+        if (recorder.state !== 'inactive') recorder.stop()
+      }
+      recorder.onstop = () => {
+        cancelAnimationFrame(animationFrame)
+        video.pause()
+        outputStream.getTracks().forEach((track) => track.stop())
+        sourceStream.getTracks().forEach((track) => track.stop())
+        videoRecorderRef.current = null
+        setVideoExporting(false)
+
+        const outputType = mimeType || recorder.mimeType || 'video/webm'
+        const blob = new Blob(chunks, { type: outputType })
+        if (!blob.size) {
+          setVideoExportMessage('저장할 영상 데이터가 없습니다. 다시 시도해주세요.')
+          return
+        }
+        const downloadUrl = URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = downloadUrl
+        const extension = outputType.includes('mp4') ? 'mp4' : 'webm'
+        link.download = `${workoutVideoName.replace(/\.[^.]+$/, '')}-${selectedWeek}-${day.title}-운동기록.${extension}`
+        link.click()
+        URL.revokeObjectURL(downloadUrl)
+        setVideoExportMessage('운동 기록을 합친 영상이 다운로드되었습니다.')
+      }
+
+      let animationFrame = 0
+      const drawFrame = () => {
+        if (recorder.state !== 'recording') return
+        context.drawImage(video, 0, 0, canvas.width, canvas.height)
+        drawWorkoutReportOverlay(context, canvas.width, canvas.height)
+        animationFrame = requestAnimationFrame(drawFrame)
+      }
+
+      video.currentTime = 0
+      await video.play()
+      recorder.start(250)
+      drawFrame()
+      video.addEventListener('ended', () => {
+        if (recorder.state !== 'inactive') recorder.stop()
+      }, { once: true })
+    } catch (error) {
+      videoRecorderRef.current = null
+      setVideoExporting(false)
+      setVideoExportMessage(error instanceof Error ? error.message : '영상 저장에 실패했습니다.')
+    }
+  }
+
   const finishWorkout = () => {
     if (isAllCompleted) {
       setCompleted((current) => {
@@ -569,7 +1455,8 @@ function App() {
             day: day.title,
             sets: settings.sets,
             weight: settings.weight,
-            unit: settings.unit as 'kg' | 'lb',
+            setWeights: setWeightsFor(selectedWeek, selectedDay, index),
+            unit: settings.unit,
             reps: recordsFor(selectedWeek, selectedDay, index)
           }
         })
@@ -610,13 +1497,15 @@ function App() {
       return
     }
 
-    // Match template IDs from selected muscle names
-    const matchingTemplateIds = templates
-      .filter((t) => currentList.includes(t.name))
-      .map((t) => t.id)
+    const matchingTemplates = templates.filter((template) => currentList.includes(template.name))
+    const matchingTemplateIds = matchingTemplates.map((template) => template.id)
 
     setSelectedApplyTemplateIds(matchingTemplateIds)
-    setExcludedApplyExerciseKeys({})
+    setSelectedApplyExerciseKeys(Object.fromEntries(matchingTemplates.flatMap((template) =>
+      template.exercises
+        .filter((exercise) => exercise.name.trim() !== '' && exercise.includeInWorkout !== false)
+        .map((exercise) => [`${template.id}-${exercise.id}-${exercise.name}`, true])
+    )))
     setShowApplyModal(true)
   }
 
@@ -661,8 +1550,8 @@ function App() {
   const handleAddExerciseToTemplate = (templateId: string) => {
     setTemplates((current) => current.map((tpl) => {
       if (tpl.id !== templateId) return tpl
-      if (tpl.exercises.length >= 7) {
-        alert('부위당 최대 7개 운동까지 등록 가능합니다.')
+      if (tpl.exercises.length >= 10) {
+        alert('부위당 최대 10개 운동까지 등록 가능합니다.')
         return tpl
       }
       const newEx: TemplateExercise = {
@@ -678,7 +1567,7 @@ function App() {
     }))
   }
 
-  const handleUpdateTemplateExercise = (templateId: string, exerciseId: string, field: 'name' | 'sets', value: string | number) => {
+  const handleUpdateTemplateExercise = (templateId: string, exerciseId: string, field: 'name' | 'sets' | 'oneRm', value: string | number) => {
     setTemplates((current) => current.map((tpl) => {
       if (tpl.id !== templateId) return tpl
       return {
@@ -723,66 +1612,142 @@ function App() {
     }))
   }
 
+  const handleSetTemplateExercisesIncluded = (include: boolean) => {
+    if (!activeTemplate) return
+    setTemplates((current) => current.map((template) => template.id !== activeTemplate.id ? template : {
+      ...template,
+      updatedAt: formatDate(),
+      exercises: template.exercises.map((exercise) => ({ ...exercise, includeInWorkout: include }))
+    }))
+  }
+
+  const handleToggleTemplateExerciseIncluded = (exerciseId: string) => {
+    if (!activeTemplate) return
+    setTemplates((current) => current.map((template) => template.id !== activeTemplate.id ? template : {
+      ...template,
+      updatedAt: formatDate(),
+      exercises: template.exercises.map((exercise) => exercise.id !== exerciseId ? exercise : {
+        ...exercise,
+        includeInWorkout: exercise.includeInWorkout === false
+      })
+    }))
+  }
+
+  const handleApplySelectedTemplateExercises = () => {
+    if (!activeTemplate) return
+    const exercisesToApply = activeTemplate.exercises.filter(
+      (exercise) => exercise.includeInWorkout !== false && exercise.name.trim() !== ''
+    )
+    if (exercisesToApply.length === 0) {
+      alert('DAY에 적용할 운동을 체크해주세요.')
+      return
+    }
+
+    const nextNames = { ...names }
+    const nextExerciseMuscles = { ...exerciseMuscles }
+    const nextOverrides = { ...overrides }
+    workoutDays[selectedDay].exercises.forEach((baseExercise, index) => {
+      const key = keyFor(selectedWeek, selectedDay, index)
+      const exercise = exercisesToApply[index]
+      const previousName = names[key] ?? baseExercise.name
+      nextNames[key] = exercise?.name ?? ''
+      nextExerciseMuscles[key] = exercise ? activeTemplate.name : ''
+      const initialWeight = selectedWeek === 'W1' && exercise ? templateStartWeight(exercise) : ''
+        const applyOneRm = selectedWeek === 'W1' && !!estimatedStartWeightFromOneRm(exercise?.oneRm ?? '')
+      nextOverrides[key] = exercise
+        ? {
+            sets: exercise.sets.toString(),
+          weight: applyOneRm ? initialWeight : previousName === exercise.name ? overrides[key]?.weight || initialWeight : initialWeight,
+          unit: applyOneRm ? 'kg' : previousName === exercise.name ? overrides[key]?.unit ?? 'kg' : 'kg'
+          }
+        : { sets: '', weight: '', unit: 'kg' }
+    })
+    setNames(nextNames)
+    setExerciseMuscles(nextExerciseMuscles)
+    setOverrides(nextOverrides)
+
+    const nextMuscles = [activeTemplate.name]
+    setDayMuscles((current) => ({ ...current, [selectedDay]: nextMuscles }))
+    setDayFocuses((current) => ({ ...current, [selectedDay]: nextMuscles.join(' + ') }))
+    setShowDayPicker(false)
+    setActiveView('workout')
+  }
+
   // Candidate exercises for template apply modal
   const candidateApplyExercises = selectedApplyTemplateIds.flatMap((tplId) => {
     const tpl = templates.find((t) => t.id === tplId)
     if (!tpl) return []
     return tpl.exercises
-      .filter((e) => e.name.trim() !== '')
+      .filter((e) => e.name.trim() !== '' && e.includeInWorkout !== false)
       .map((ex, idx) => ({
         key: `${tpl.id}-${ex.id || idx}-${ex.name}`,
         tplId: tpl.id,
         tplName: tpl.name,
         name: ex.name,
-        sets: ex.sets
+        sets: ex.sets,
+        oneRm: ex.oneRm
       }))
   })
 
-  const includedApplyExercises = candidateApplyExercises.filter((ex) => !excludedApplyExerciseKeys[ex.key])
+  const includedApplyExercises = candidateApplyExercises.filter((ex) => selectedApplyExerciseKeys[ex.key])
 
   // --- Day View Template Application Modal ---
   const handleOpenApplyModal = () => {
     setSelectedApplyTemplateIds([])
-    setExcludedApplyExerciseKeys({})
+    setSelectedApplyExerciseKeys({})
     setShowApplyModal(true)
   }
 
   const handleToggleApplyTemplate = (templateId: string) => {
-    setSelectedApplyTemplateIds((current) =>
-      current.includes(templateId) ? current.filter((id) => id !== templateId) : [...current, templateId]
-    )
+    const isSelected = selectedApplyTemplateIds.includes(templateId)
+    const template = templates.find((item) => item.id === templateId)
+    setSelectedApplyTemplateIds((current) => isSelected ? current.filter((id) => id !== templateId) : [...current, templateId])
+    setSelectedApplyExerciseKeys((current) => {
+      const next = { ...current }
+      Object.keys(next).filter((key) => key.startsWith(`${templateId}-`)).forEach((key) => delete next[key])
+      if (!isSelected && template) {
+        template.exercises
+          .filter((exercise) => exercise.name.trim() !== '' && exercise.includeInWorkout !== false)
+          .forEach((exercise) => { next[`${template.id}-${exercise.id}-${exercise.name}`] = true })
+      }
+      return next
+    })
   }
 
   const handleApplyTemplatesToDay = () => {
     if (includedApplyExercises.length === 0) {
-      alert('적용할 운동을 하나 이상 선택해주세요.')
+      alert('DAY에 추가할 운동을 하나 이상 체크해주세요.')
       return
     }
 
-    const exercisesToApply = includedApplyExercises.slice(0, 10)
+    const exercisesToApply = includedApplyExercises
+    if (exercisesToApply.length > 10) {
+      alert('한 DAY에는 최대 10개 운동까지 추가할 수 있습니다.')
+      return
+    }
+
+    const targetWeeks = applyToAllWeeks ? weeks : [selectedWeek]
     const selectedMuscleNames = Array.from(new Set(exercisesToApply.map((e) => e.tplName)))
 
     const newNames: Record<string, string> = { ...names }
     const newOverrides: ExerciseOverrides = { ...overrides }
 
-    const targetWeeks = applyToAllWeeks ? weeks : [selectedWeek]
-
     targetWeeks.forEach((week) => {
-      for (let i = 0; i < 10; i++) {
-        const key = keyFor(week, selectedDay, i)
-        if (i < exercisesToApply.length) {
-          const item = exercisesToApply[i]
-          newNames[key] = item.name
-          newOverrides[key] = {
-            sets: item.sets.toString(),
-            weight: overrides[key]?.weight ?? '',
-            unit: overrides[key]?.unit ?? 'kg'
-          }
-        } else {
-          newNames[key] = ''
-          newOverrides[key] = { sets: '', weight: '', unit: 'kg' }
-        }
-      }
+      workoutDays[selectedDay].exercises.forEach((baseExercise, index) => {
+        const key = keyFor(week, selectedDay, index)
+        const item = exercisesToApply[index]
+        const previousName = names[key] ?? baseExercise.name
+        newNames[key] = item?.name ?? ''
+        const initialWeight = week === 'W1' && item ? templateStartWeight(item) : ''
+        const applyOneRm = week === 'W1' && !!estimatedStartWeightFromOneRm(item?.oneRm ?? '')
+        newOverrides[key] = item
+          ? {
+              sets: item.sets.toString(),
+              weight: applyOneRm ? initialWeight : previousName === item.name ? overrides[key]?.weight || initialWeight : initialWeight,
+              unit: applyOneRm ? 'kg' : previousName === item.name ? overrides[key]?.unit ?? 'kg' : 'kg'
+            }
+          : { sets: '', weight: '', unit: 'kg' }
+      })
     })
 
     if (selectedMuscleNames.length > 0) {
@@ -801,25 +1766,24 @@ function App() {
     templateSearchFilter.trim() === '' || tpl.name.includes(templateSearchFilter) || tpl.exercises.some((e) => e.name.includes(templateSearchFilter))
   )
 
-  const dayFilteredTemplates = templates.filter((tpl) =>
-    daySearchFilter.trim() === '' || tpl.name.includes(daySearchFilter) || tpl.exercises.some((e) => e.name.includes(daySearchFilter))
-  )
-
   return (
     <main className="app-shell">
       <header className="topbar">
-        <div className="brand-mark">LJH <span>TRAINING LOG</span></div>
+        <button type="button" className="brand-mark" aria-label="홈: 운동 기록 화면" onClick={() => setActiveView('workout')}>
+          LJH <span>TRAINING LOG</span>
+        </button>
         <div className="topbar-actions">
+          <span className={`save-status ${saveStatus}`} role="status">
+            {saveStatus === 'saved' ? '저장됨' : '저장 오류'}
+          </span>
+          <button type="button" className="save-data-button" onClick={saveAppData}>
+            저장
+          </button>
           <div className="topbar-meta"><span className="status-dot" /> 점심 운동 기록</div>
         </div>
       </header>
 
       <section className="intro">
-        <div>
-          <p className="eyebrow">2026 PROGRAM / REV.A</p>
-          <h1>오늘의 운동을<br /><em>정확하게 기록하세요.</em></h1>
-          <p className="intro-copy">엑셀 루틴과 메인 운동 템플릿을 바탕으로 만든 8주 운동 로그입니다.<br />템플릿으로 운동 목록을 채우고 반복 수를 기록해보세요.</p>
-        </div>
         <div className="week-selector">
           <button
             className={activeView === 'template' ? 'template-active' : ''}
@@ -833,15 +1797,14 @@ function App() {
           >
             TOTAL SUMMARY
           </button>
-          {weeks.map((week) => (
-            <button
-              className={activeView === 'workout' && selectedWeek === week ? 'active' : ''}
-              key={week}
-              onClick={() => { setSelectedWeek(week); setActiveView('workout') }}
-            >
-              {week}
-            </button>
-          ))}
+          <select
+            aria-label="운동 주차 선택"
+            className={activeView === 'workout' ? 'week-select active' : 'week-select'}
+            value={selectedWeek}
+            onChange={(event) => { setSelectedWeek(event.target.value); setActiveView('workout') }}
+          >
+            {weeks.map((week) => <option key={week} value={week}>{week}</option>)}
+          </select>
         </div>
       </section>
 
@@ -853,9 +1816,14 @@ function App() {
               <p className="eyebrow">TEMPLATE MANAGEMENT</p>
               <h2>Main Workout Setting</h2>
             </div>
-            <button className="add-muscle-btn" onClick={() => setShowAddMuscleModal(true)}>
-              + 새로운 부위 추가
-            </button>
+            <div className="template-header-actions">
+              <button className="template-done-btn" onClick={() => setActiveView('workout')}>
+                완료
+              </button>
+              <button className="add-muscle-btn" onClick={() => setShowAddMuscleModal(true)}>
+                + 새로운 부위 추가
+              </button>
+            </div>
           </div>
 
           <div className="template-search-bar">
@@ -893,10 +1861,10 @@ function App() {
                 <div className="template-card-actions">
                   <button
                     className="add-ex-btn"
-                    disabled={activeTemplate.exercises.length >= 7}
+                    disabled={activeTemplate.exercises.length >= 10}
                     onClick={() => handleAddExerciseToTemplate(activeTemplate.id)}
                   >
-                    + 운동 추가 ({activeTemplate.exercises.length}/7)
+                    + 운동 추가 ({activeTemplate.exercises.length}/10)
                   </button>
                   <button
                     className="delete-tpl-btn"
@@ -907,27 +1875,62 @@ function App() {
                 </div>
               </div>
 
+              <div className="template-apply-toolbar">
+                <label className="template-target-day">
+                  적용할 DAY
+                  <select value={selectedDay} onChange={(event) => setSelectedDay(Number(event.target.value))}>
+                    {workoutDays.map((workout, index) => <option key={workout.title} value={index}>{workout.title}</option>)}
+                  </select>
+                  <span>{selectedWeek}</span>
+                </label>
+                <div className="template-apply-actions">
+                  <button type="button" className="template-apply-btn" onClick={handleApplySelectedTemplateExercises}>
+                    선택 운동 적용 ({activeTemplate.exercises.filter((exercise) => exercise.includeInWorkout !== false && exercise.name.trim() !== '').length})
+                  </button>
+                </div>
+              </div>
+
               <div className="template-table-wrap">
                 <table className="template-table">
                   <thead>
                     <tr>
+                      <th style={{ width: '84px' }}>
+                        <span className="template-selection-heading">선택</span>
+                        <button
+                          type="button"
+                          className="template-select-all-btn"
+                          onClick={() => handleSetTemplateExercisesIncluded(true)}
+                        >
+                          전체 선택
+                        </button>
+                      </th>
                       <th style={{ width: '60px' }}>순서</th>
                       <th style={{ width: '80px' }}>이동</th>
+                      <th style={{ width: '120px' }}>1RM (kg)</th>
                       <th>운동명</th>
-                      <th style={{ width: '130px' }}>목표 세트</th>
+                          <th style={{ width: '190px' }}>목표 세트 / 히스토리</th>
                       <th style={{ width: '80px' }}>관리</th>
                     </tr>
                   </thead>
                   <tbody>
                     {activeTemplate.exercises.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="empty-row">
+                        <td colSpan={7} className="empty-row">
                           등록된 운동이 없습니다. '+ 운동 추가' 버튼을 눌러 운동을 등록하세요.
                         </td>
                       </tr>
                     ) : (
                       activeTemplate.exercises.map((ex, idx) => (
                         <tr key={ex.id}>
+                          <td className="center-text">
+                            <input
+                              className="template-ex-select"
+                              type="checkbox"
+                              aria-label={`${ex.name || '이름 없는 운동'} 선택`}
+                              checked={ex.includeInWorkout !== false}
+                              onChange={() => handleToggleTemplateExerciseIncluded(ex.id)}
+                            />
+                          </td>
                           <td className="center-text">{idx + 1}.</td>
                           <td className="center-text">
                             <button
@@ -947,7 +1950,23 @@ function App() {
                           </td>
                           <td>
                             <input
-                              className="template-ex-name-input"
+                              className="template-onerm-input"
+                              type="number"
+                              min="0"
+                              step="0.5"
+                              inputMode="decimal"
+                              aria-label={`${ex.name || '운동'} 1RM kg`}
+                              placeholder="kg 입력"
+                              value={ex.oneRm ?? ''}
+                              onChange={(event) => handleUpdateTemplateExercise(activeTemplate.id, ex.id, 'oneRm', event.target.value)}
+                            />
+                            {estimatedStartWeightFromOneRm(ex.oneRm ?? '') ? (
+                              <small className="template-onerm-hint">W1 시작 약 {estimatedStartWeightFromOneRm(ex.oneRm ?? '')}kg</small>
+                            ) : null}
+                          </td>
+                          <td>
+                            <input
+                              className={`template-ex-name-input ${ex.name.trim() ? 'has-value' : ''}`}
                               type="text"
                               placeholder="운동명 입력 (예: 벤치프레스)"
                               value={ex.name}
@@ -964,6 +1983,15 @@ function App() {
                                 onChange={(e) => handleUpdateTemplateExercise(activeTemplate.id, ex.id, 'sets', e.target.value)}
                               />
                               <span>세트</span>
+                              <button
+                                type="button"
+                                className="template-history-btn"
+                                disabled={!ex.name.trim()}
+                                aria-label={`${ex.name || '운동'} 히스토리 그래프 보기`}
+                                onClick={() => setHistoryExercise(ex.name.trim())}
+                              >
+                                그래프
+                              </button>
                             </div>
                           </td>
                           <td className="center-text">
@@ -984,7 +2012,8 @@ function App() {
               <div className="template-guide-box">
                 <p>💡 <strong>템플릿 사용 안내</strong></p>
                 <ul>
-                  <li>부위당 최대 7개 운동까지 등록할 수 있습니다.</li>
+                  <li>부위당 최대 10개 운동까지 등록할 수 있습니다.</li>
+                  <li>운동명 왼쪽에 1RM(kg)을 입력하면 W1 시작 중량을 약 75%(8회 + 2 RIR 기준)로 계산합니다. 선택 운동 적용 시 반영됩니다.</li>
                   <li>여기서 편집한 템플릿은 원본으로 안전하게 보존됩니다.</li>
                   <li>Day에서 템플릿을 불러오더라도, Day의 개별 수정이 원본 템플릿을 변경하지 않습니다.</li>
                 </ul>
@@ -1002,7 +2031,7 @@ function App() {
               <p className="eyebrow">VOLUME SHEET</p>
               <h2>TOTAL VOLUME SUMMARY</h2>
             </div>
-            <span className="progress-label">W1 - W8</span>
+            <span className="progress-label">W1 - W12</span>
           </div>
           <div className="summary-table-wrap">
             <table className="summary-table">
@@ -1040,38 +2069,111 @@ function App() {
       {/* --- VIEW 3: WORKOUT LOG DAY VIEW --- */}
       {activeView === 'workout' ? (
         <>
+          <section className="routine-toolbar" aria-label="주차 루틴 관리">
+            <div className="routine-toolbar-heading">
+              <span className="eyebrow">WEEK ROUTINES</span>
+              <strong>{selectedWeek} 루틴 · 7일 / {savedWeekExerciseCount}종목</strong>
+            </div>
+            <div className="routine-target-controls">
+              <details
+                className="routine-week-picker"
+                open={showRoutineWeekPicker}
+                onToggle={(event) => setShowRoutineWeekPicker(event.currentTarget.open)}
+              >
+                <summary>적용 WEEK 선택 ({routineTargetWeeks.length})</summary>
+                <div className="routine-week-menu">
+                  <button
+                    type="button"
+                    className="routine-week-menu-close"
+                    aria-label="WEEK 선택 닫기"
+                    title="닫기"
+                    onClick={() => setShowRoutineWeekPicker(false)}
+                  >
+                    ×
+                  </button>
+                  <div className="routine-week-menu-actions">
+                    <button type="button" onClick={() => setRoutineTargetWeeks([...weeks])}>전체 선택</button>
+                    <button type="button" onClick={() => setRoutineTargetWeeks([])}>선택 해제</button>
+                    <button
+                      type="button"
+                      className="routine-apply-selected-btn"
+                      disabled={routineTargetWeeks.length === 0}
+                      onClick={copySelectedWeekToChosenWeeks}
+                    >
+                      선택 WEEK에 적용
+                    </button>
+                  </div>
+                  <div className="routine-week-options">
+                    {weeks.map((week) => (
+                      <label key={week}>
+                        <input
+                          type="checkbox"
+                          checked={routineTargetWeeks.includes(week)}
+                          onChange={() => toggleRoutineTargetWeek(week)}
+                        />
+                        {week}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              </details>
+            </div>
+            <form className="routine-save-form" onSubmit={(event) => { event.preventDefault(); saveCurrentRoutine() }}>
+              <input
+                aria-label="저장할 루틴 이름"
+                type="text"
+                maxLength={40}
+                placeholder="저장할 루틴 이름"
+                value={routineNameInput}
+                onChange={(event) => setRoutineNameInput(event.target.value)}
+              />
+              <button type="submit" className="routine-save-btn" disabled={!routineNameInput.trim()}>
+                루틴 저장
+              </button>
+            </form>
+            <div className="routine-load-controls">
+              <select
+                aria-label="저장한 루틴 선택"
+                value={selectedSavedRoutineId}
+                onChange={(event) => setSelectedSavedRoutineId(event.target.value)}
+              >
+                <option value="">저장한 루틴 선택</option>
+                {savedRoutines.map((routine) => {
+                  const exerciseCount = routine.days.reduce((total, routineDay) => total + routineDay.exercises.filter((exercise) => exercise.name.trim()).length, 0)
+                  return <option key={routine.id} value={routine.id}>{routine.name} · 7일 / {exerciseCount}종목 · {routine.createdAt}</option>
+                })}
+              </select>
+              <button type="button" onClick={applySelectedSavedRoutine} disabled={!selectedSavedRoutineId}>불러오기</button>
+              <button type="button" onClick={deleteSelectedSavedRoutine} disabled={!selectedSavedRoutineId}>삭제</button>
+            </div>
+          </section>
           <nav className="day-tabs">
             {workoutDays.map((workout, index) => (
               <button
-                className={selectedDay === index ? 'active' : ''}
+                className={[
+                  selectedDay === index ? 'active' : '',
+                  dropTargetDay === index && (
+                    (draggedExerciseDayIndex !== null && draggedExerciseDayIndex !== index) ||
+                    (draggedWorkoutDayIndex !== null && draggedWorkoutDayIndex !== index)
+                  ) ? 'drag-over' : ''
+                ].filter(Boolean).join(' ')}
                 key={workout.title}
+                data-day-index={index}
+                title={index < 5 ? '손잡이를 드래그해 이 DAY와 루틴 및 기록을 교환' : '운동을 이 DAY로 드래그하여 이동'}
                 onClick={() => handleSelectDay(index)}
               >
+                {index < 5 ? <span className="day-drag-grip" aria-hidden="true" onPointerDown={(event) => handleWorkoutDayDragStart(event, index)}>⋮⋮</span> : null}
                 <span>{workout.title}</span>
                 <strong>{dayFocuses[index] || workout.focus}</strong>
               </button>
             ))}
           </nav>
 
-          {/* Main Muscle Group Picker Section with '반영' & '모든 WEEK에 적용' buttons */}
+          {/* Main muscle group picker */}
           {showDayPicker ? (
             <section className="day-main-picker-card">
-              <div className="day-picker-search-row">
-                <div className="template-search-bar">
-                  <span className="search-icon">🔍</span>
-                  <input
-                    type="text"
-                    placeholder="Main 운동 추가 하세요."
-                    value={daySearchFilter}
-                    onChange={(e) => setDaySearchFilter(e.target.value)}
-                  />
-                </div>
-                <button className="day-picker-reflect-btn" onClick={handleApplyDayPicker}>
-                  반영
-                </button>
-              </div>
               <div className="muscle-chips-row">
-                {dayFilteredTemplates.map((tpl) => {
+                {templates.map((tpl) => {
                   const isSelected = currentSelectedMuscles.includes(tpl.name)
                   return (
                     <button
@@ -1083,6 +2185,9 @@ function App() {
                     </button>
                   )
                 })}
+                <button type="button" className="day-picker-reflect-btn" onClick={handleApplyDayPicker}>
+                  선택 부위 운동 반영
+                </button>
                 <label className="apply-all-weeks-checkbox-label">
                   <input
                     type="checkbox"
@@ -1100,9 +2205,26 @@ function App() {
               <div className="section-heading">
                 <div>
                   <p className="eyebrow">{selectedWeek} / {day.title}</p>
-                  <h2>{currentFocus}</h2>
+                  <div className="focus-heading-row">
+                    <h2>{currentFocus}</h2>
+                    <span className="total-target-sets">TOTAL <strong>{totalTargetSets}</strong> SETS</span>
+                    <div className="week-guidance" aria-label={`${selectedWeek} 주차 운동 가이드`}>
+                      <strong>{selectedWeek} 가이드</strong>
+                      <span>{weeklyGuidance[selectedWeek]}</span>
+                    </div>
+                  </div>
                 </div>
                 <div className="heading-right-group">
+                  <button
+                    type="button"
+                    className="undo-exercise-btn"
+                    onClick={undoLastExerciseDelete}
+                    disabled={exerciseUndoStack.length === 0}
+                    aria-label="최근 삭제한 운동 되돌리기"
+                    title="최근 삭제한 운동과 기록 되돌리기"
+                  >
+                    ← 되돌리기
+                  </button>
                   <button className="load-template-btn" onClick={handleOpenApplyModal}>
                     📋 상세 템플릿 목록
                   </button>
@@ -1111,27 +2233,103 @@ function App() {
               </div>
 
               <div className="exercise-list">
-                {day.exercises.map((exercise, index) => {
+                {displayedExerciseOrder.map((index, position) => {
+                  const exercise = day.exercises[index]
                   const key = currentKey(index)
                   const name = displayName(exercise, index)
                   const hasName = name.trim() !== ''
                   const settings = settingsFor(exercise, selectedWeek, selectedDay, index)
                   const record = recordsFor(selectedWeek, selectedDay, index)
                   const volume = volumeFor(exercise, selectedWeek, selectedDay, index)
+                  const rowClassName = [
+                    'exercise-row',
+                    hasName ? 'has-exercise' : 'is-empty-slot',
+                    completed[key] ? 'is-complete' : '',
+                    draggedExerciseDayIndex === selectedDay && draggedExerciseIndex === index ? 'is-dragging' : '',
+                    dropTargetDay === selectedDay && dropTargetIndex === index && !(draggedExerciseDayIndex === selectedDay && draggedExerciseIndex === index) ? 'is-drop-target' : ''
+                  ].filter(Boolean).join(' ')
                   return (
-                    <article className={`exercise-row ${hasName ? 'has-exercise' : 'is-empty-slot'} ${completed[key] ? 'is-complete' : ''}`} key={key}>
-                      <button className="check-button" onClick={() => toggleComplete(index)}>
-                        {completed[key] ? '✓' : String(index + 1).padStart(2, '0')}
-                      </button>
+                    <article className={rowClassName} data-day-index={selectedDay} data-exercise-index={index} data-has-exercise={hasName} key={key}>
+                      <div className="exercise-row-controls">
+                        <button
+                          type="button"
+                          className="drag-handle"
+                          aria-label={`${position + 1}번 운동 순서 변경`}
+                          title="드래그하여 위치 변경. 키보드에서는 위·아래 화살표를 사용하세요."
+                          disabled={!hasName}
+                          onPointerDown={(event) => handleExerciseDragStart(event, index)}
+                          onKeyDown={(event) => handleExerciseDragKeyDown(event, index, position)}
+                        >
+                          ⋮⋮
+                        </button>
+                        <button className="check-button" onClick={() => toggleComplete(index)}>
+                          {completed[key] ? '✓' : String(position + 1).padStart(2, '0')}
+                        </button>
+                      </div>
 
                       <div className="exercise-info">
                         <div className="exercise-title-line">
-                          <input
-                            className="exercise-name-input"
-                            placeholder="운동종목 입력"
-                            value={name}
-                            onChange={(event) => setNames((current) => ({ ...current, [key]: event.target.value }))}
-                          />
+                          {!hasName ? (() => {
+                            const pickerMuscle = exercisePickerMuscles[key] ?? templates[0]?.name ?? ''
+                            const pickerTemplate = templates.find((template) => template.name === pickerMuscle)
+                            const query = name.trim().toLowerCase()
+                            const suggestions = pickerTemplate?.exercises
+                              .filter((templateExercise) => templateExercise.name.trim())
+                              .filter((templateExercise) => !query || templateExercise.name.toLowerCase().includes(query)) ?? []
+                            return (
+                              <div className="exercise-autocomplete">
+                                <select
+                                  className="exercise-category-picker"
+                                  aria-label="운동 부위 선택"
+                                  value={pickerMuscle}
+                                  onChange={(event) => {
+                                    setExercisePickerMuscles((current) => ({ ...current, [key]: event.target.value }))
+                                    setNames((current) => ({ ...current, [key]: '' }))
+                                    setActiveExercisePickerKey(key)
+                                  }}
+                                >
+                                  {templates.map((template) => <option key={template.id} value={template.name}>{template.name}</option>)}
+                                </select>
+                                <input
+                                  className="exercise-name-input"
+                                  placeholder="운동 검색 또는 입력"
+                                  value={name}
+                                  onFocus={() => setActiveExercisePickerKey(key)}
+                                  onChange={(event) => {
+                                    const value = event.target.value
+                                    setNames((current) => ({ ...current, [key]: value }))
+                                    setExerciseMuscles((current) => ({ ...current, [key]: pickerMuscle }))
+                                    setActiveExercisePickerKey(key)
+                                  }}
+                                />
+                                {activeExercisePickerKey === key && query && suggestions.length > 0 ? (
+                                  <div className="exercise-suggestion-list" role="listbox" aria-label={`${pickerMuscle} 운동 검색 결과`}>
+                                    {suggestions.map((suggestion) => (
+                                      <button
+                                        type="button"
+                                        role="option"
+                                        aria-selected="false"
+                                        key={suggestion.id}
+                                        onMouseDown={(event) => event.preventDefault()}
+                                        onClick={() => selectTemplateExerciseForSlot(key, pickerMuscle, suggestion)}
+                                      >
+                                        <span>{suggestion.name}</span>
+                                        <small>{suggestion.sets}세트</small>
+                                      </button>
+                                    ))}
+                                  </div>
+                                ) : null}
+                              </div>
+                            )
+                          })() : (
+                            <input
+                              className="exercise-name-input"
+                              placeholder="운동종목 입력"
+                              title={name}
+                              value={name}
+                              onChange={(event) => setNames((current) => ({ ...current, [key]: event.target.value }))}
+                            />
+                          )}
                           {name ? (
                             <button className="history-button" onClick={() => setHistoryExercise(name)}>
                               History
@@ -1146,7 +2344,7 @@ function App() {
                             ✕
                           </button>
                         </div>
-                        <span>{exercise.muscle}{exercise.note ? ` · ${exercise.note}` : ''}</span>
+                        <span>{muscleFor(exercise, selectedWeek, selectedDay, index)}{exercise.note ? ` · ${exercise.note}` : ''}</span>
                       </div>
 
                       <label className="target editable-field">
@@ -1172,8 +2370,11 @@ function App() {
                           <button
                             type="button"
                             className="unit-toggle-btn"
-                            title="단위 변경 (kg / lb)"
-                            onClick={() => updateSetting(exercise, index, 'unit', settings.unit === 'kg' ? 'lb' : 'kg')}
+                            title="단위 순환 (kg / lb / 장)"
+                            onClick={() => {
+                              const units: WeightUnit[] = ['kg', 'lb', '장']
+                              updateSetting(exercise, index, 'unit', units[(units.indexOf(settings.unit) + 1) % units.length])
+                            }}
                           >
                             {settings.unit}
                           </button>
@@ -1182,24 +2383,27 @@ function App() {
 
                       <div className="reps-input">
                         <div className="reps-header-line">
-                          <small>Reps Record</small>
-                          <button
-                            type="button"
-                            className="copy-rep-btn"
-                            title="S1에 입력한 Reps를 S2~S5 전체 세트에 동일하게 복사"
-                            onClick={() => copyFirstRepToAllSets(index)}
-                          >
-                            동일 Rep 적용
-                          </button>
+                          <small>중량 / Reps Record</small>
                         </div>
-                        <div className="rep-grid">
+                        <div className="set-record-grid">
                           {record.map((value, setIndex) => (
-                            <input
-                              key={setIndex}
-                              placeholder={`S${setIndex + 1}`}
-                              value={value}
-                              onChange={(event) => updateRep(index, setIndex, event.target.value)}
-                            />
+                            <div className="set-record-column" key={setIndex}>
+                              <input
+                                className="set-weight-input"
+                                aria-label={`${name} S${setIndex + 1} 중량`}
+                                inputMode="decimal"
+                                placeholder={settings.unit}
+                                value={setWeightsFor(selectedWeek, selectedDay, index)[setIndex]}
+                                onChange={(event) => updateSetWeight(index, setIndex, event.target.value)}
+                              />
+                              <input
+                                className="set-rep-input"
+                                aria-label={`${name} S${setIndex + 1} 반복 수`}
+                                placeholder={`S${setIndex + 1}`}
+                                value={value}
+                                onChange={(event) => updateRep(index, setIndex, event.target.value)}
+                              />
+                            </div>
                           ))}
                         </div>
                       </div>
@@ -1209,17 +2413,47 @@ function App() {
                         <strong>{volume.toLocaleString()}<b> {settings.unit}</b></strong>
                       </div>
 
-                      <label className="memo-field">
-                        <small>Memo</small>
-                        <input
-                          placeholder="특이 사항"
-                          value={memos[key] ?? ''}
-                          onChange={(event) => setMemos((current) => ({ ...current, [key]: event.target.value }))}
-                        />
-                      </label>
+                      {hiddenMemoFields[key] ? (
+                        <button
+                          type="button"
+                          className="restore-memo-btn"
+                          aria-label={`${name || '운동'} 메모 추가`}
+                          onClick={() => setHiddenMemoFields((current) => ({ ...current, [key]: false }))}
+                        >
+                          + Memo
+                        </button>
+                      ) : (
+                        <label className="memo-field">
+                          <span className="memo-field-heading">
+                            <button
+                              type="button"
+                              className="remove-memo-btn"
+                              aria-label={`${name || '운동'} 메모 항목 제거`}
+                              title="메모 항목 제거"
+                              onClick={() => {
+                                setMemos((current) => ({ ...current, [key]: '' }))
+                                setHiddenMemoFields((current) => ({ ...current, [key]: true }))
+                              }}
+                            >
+                              −
+                            </button>
+                            <small>Memo</small>
+                          </span>
+                          <input
+                            placeholder="특이 사항"
+                            value={memos[key] ?? ''}
+                            onChange={(event) => setMemos((current) => ({ ...current, [key]: event.target.value }))}
+                          />
+                        </label>
+                      )}
                     </article>
                   )
                 })}
+                {visibleEmptySlotCount < emptyExerciseIndices.length ? (
+                  <button type="button" className="add-empty-exercise-btn" onClick={addVisibleEmptySlot}>
+                    + 빈 운동 칸 추가
+                  </button>
+                ) : null}
               </div>
             </div>
 
@@ -1227,14 +2461,57 @@ function App() {
               <button className="finish-button" onClick={finishWorkout}>
                 {isAllCompleted ? '운동 완료 해제' : '운동 완료 처리'} <span>→</span>
               </button>
-              {configuredCount < day.exercises.length && (
+              {emptyExerciseIndices.length > 0 && visibleEmptySlotCount > 0 && (
                 <button className="clear-unused-btn" onClick={clearUnusedExercises}>
-                  🗑️ 미사용 운동 제거 <span>({day.exercises.length - configuredCount}개)</span>
+                  🗑️ 미사용 운동 제거 <span>({emptyExerciseIndices.length}개)</span>
                 </button>
               )}
               <button className="save-insta-btn" onClick={saveInstagramImage}>
                 📸 이미지 저장하기 <span>↓</span>
               </button>
+              <section className="workout-video-tool">
+                <h3>운동 영상 + 오늘 기록</h3>
+                <label className="video-file-button">
+                  {workoutVideoName ? '다른 영상 선택' : '내 영상 선택'}
+                  <input type="file" accept="video/*" onChange={handleWorkoutVideoChange} />
+                </label>
+                {workoutVideoUrl ? (
+                  <div className="workout-video-preview">
+                    <video ref={workoutVideoRef} src={workoutVideoUrl} controls playsInline />
+                    <div className="video-report-overlay">
+                      <strong>{selectedWeek} {day.title} · {currentFocus}</strong>
+                      <span>{completedCount}/{configuredCount} 운동 완료 · 볼륨 {configuredIndices.reduce((total, index) => total + volumeFor(day.exercises[index], selectedWeek, selectedDay, index), 0).toLocaleString()}kg</span>
+                      {currentExerciseOrder.filter((index) => displayName(day.exercises[index], index).trim() !== '').slice(0, 4).map((index) => (
+                        <span key={index}>
+                          {displayName(day.exercises[index], index)} · {recordsFor(selectedWeek, selectedDay, index).filter(Boolean).join('/') || '기록 없음'}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+                <button
+                  type="button"
+                  className="export-video-button"
+                  disabled={!workoutVideoUrl}
+                  onClick={() => {
+                    if (videoExporting) {
+                      const recorder = videoRecorderRef.current
+                      if (recorder && recorder.state !== 'inactive') recorder.stop()
+                      else {
+                        videoExportCancelledRef.current = true
+                        workoutVideoRef.current?.pause()
+                        setVideoExporting(false)
+                        setVideoExportMessage('영상 저장이 취소되었습니다.')
+                      }
+                    }
+                    else void saveWorkoutVideo()
+                  }}
+                >
+                  {videoExporting ? '영상 저장 중지' : '기록을 영상에 넣어 저장'}
+                </button>
+                {videoExportMessage ? <p className="video-export-message" role="status">{videoExportMessage}</p> : null}
+                <p className="video-export-note">영상과 기록은 이 기기에서 합성됩니다. MP4 저장을 지원하지 않는 경우 WebM으로 저장됩니다.</p>
+              </section>
             </aside>
           </section>
         </>
@@ -1257,34 +2534,76 @@ function App() {
                 <strong>History</strong>
               </div>
             </div>
-            {selectedHistory.length === 0 ? (
+            {allExerciseOccurrences.length === 0 ? (
               <p className="history-empty">
                 아직 저장된 이전 기록이 없습니다.<br />
                 운동 완료 처리 후 기록이 여기에 표시됩니다.
               </p>
             ) : (
-              <div className="history-list">
-                {selectedHistory.map((entry) => (
-                  <article className="history-card" key={entry.id}>
-                    <div className="history-card-top">
-                      <strong>{entry.week} {entry.day}</strong>
-                      <span>{entry.date}</span>
+              <>
+                <section className="history-chart-section" aria-label="주차별 세트와 중량 그래프">
+                  <div className="history-chart-legend">
+                    <span><i className="history-chart-weight-key" /> 중량</span>
+                    <span><i className="history-chart-sets-key" /> 세트</span>
+                    <span><i className="history-chart-volume-key" /> 볼륨</span>
+                  </div>
+                  <div className="history-chart-scroll">
+                    <div className="history-chart-grid">
+                      {historyChartData.map((item) => (
+                        <div className={`history-chart-week ${item.entry ? 'has-record' : ''}`} key={item.week}>
+                          <div className="history-chart-values">
+                            <span>{item.entry && item.weight ? `${item.weight}${item.entry.unit || 'kg'}` : '-'}</span>
+                            <span>{item.entry ? `${item.sets}세트` : '-'}</span>
+                            <span>{item.volume ? `${item.volume.toLocaleString()}kg` : '-'}</span>
+                          </div>
+                          <div className="history-chart-bars">
+                            <i
+                              className="history-chart-weight-bar"
+                              style={{ height: `${item.weight ? Math.max(5, item.weight / maxHistoryWeight * 100) : 0}%` }}
+                            />
+                            <i
+                              className="history-chart-sets-bar"
+                              style={{ height: `${item.sets ? Math.max(5, item.sets / maxHistorySets * 100) : 0}%` }}
+                            />
+                            <i
+                              className="history-chart-volume-bar"
+                              style={{ height: `${item.volume ? Math.max(5, item.volume / maxHistoryVolume * 100) : 0}%` }}
+                            />
+                          </div>
+                          <strong>{item.week}</strong>
+                        </div>
+                      ))}
                     </div>
-                    <div className="history-labels">
-                      <span>Sets</span>
-                      <span>WEIGHT</span>
-                      <span>REP</span>
-                    </div>
-                    {entry.reps.map((rep, index) => (
-                      <div className="history-set" key={index}>
-                        <span>{index + 1}</span>
-                        <strong>{entry.weight ? `${entry.weight} ${entry.unit || 'kg'}` : '-'}</strong>
-                        <span>{rep ? `${rep}회` : '-'}</span>
+                  </div>
+                </section>
+                <div className="history-list">
+                  {allExerciseOccurrences.map((entry) => (
+                    <article className={`history-card ${entry.completed ? '' : 'history-card-pending'}`} key={entry.id}>
+                      <div className="history-card-top">
+                        <strong>{entry.week} {entry.day}</strong>
+                        <span>{entry.completed ? entry.date : '미완료'}</span>
                       </div>
-                    ))}
-                  </article>
-                ))}
-              </div>
+                      <div className="history-meta">
+                        <span>목표 세트 <strong>{entry.sets || '-'}</strong></span>
+                        <span>중량 <strong>{entry.completed ? entry.weight ? `${entry.weight} ${entry.unit || 'kg'}` : '-' : '완료 후 기록'}</strong></span>
+                        {entry.completed ? <span>총 볼륨 <strong>{historyVolumeFor(entry).toLocaleString()} {entry.unit || 'kg'}</strong></span> : null}
+                      </div>
+                      <div className="history-labels">
+                        <span>세트</span>
+                        <span>중량</span>
+                        <span>반복</span>
+                      </div>
+                      {(entry.completed ? entry.reps : []).map((rep, index) => (
+                        <div className="history-set" key={index}>
+                          <span>{index + 1}</span>
+                          <strong>{entry.setWeights?.[index] ? `${entry.setWeights[index]} ${entry.unit || 'kg'}` : entry.weight ? `${entry.weight} ${entry.unit || 'kg'}` : '-'}</strong>
+                          <span>{rep ? `${rep}회` : '-'}</span>
+                        </div>
+                      ))}
+                    </article>
+                  ))}
+                </div>
+              </>
             )}
           </section>
         </div>
@@ -1301,8 +2620,8 @@ function App() {
             </div>
             <div className="apply-modal-body">
               <p className="apply-desc">
-                선택한 부위 템플릿의 운동과 목표 세트 수가 <strong>{selectedWeek} / {day.title}</strong>에 순서대로 복사됩니다.<br />
-                (복수 선택 지원, 최대 10개 운동 자동 나열)
+                체크한 운동만 <strong>{selectedWeek} / {day.title}</strong>의 빈 칸에 추가됩니다.<br />
+                체크하지 않은 운동은 템플릿 목록에 그대로 남아 있습니다. DAY당 최대 10개까지 추가할 수 있습니다.
               </p>
 
               <div className="template-checkbox-grid">
@@ -1324,15 +2643,18 @@ function App() {
               <div className="apply-preview-box">
                 <div className="preview-box-header">
                   <p className="eyebrow">
-                    불러올 운동 순서 미리보기 ({includedApplyExercises.length}개 선택됨 / 최대 10개 반영)
+                    DAY에 추가할 운동 ({includedApplyExercises.length}개 선택됨)
                   </p>
                   {candidateApplyExercises.length > 0 && (
                     <button
                       type="button"
                       className="preview-reset-btn"
-                      onClick={() => setExcludedApplyExerciseKeys({})}
+                      onClick={() => {
+                        const selectAll = includedApplyExercises.length !== candidateApplyExercises.length
+                        setSelectedApplyExerciseKeys(Object.fromEntries(candidateApplyExercises.map((exercise) => [exercise.key, selectAll])))
+                      }}
                     >
-                      전체 선택 / 초기화
+                      {includedApplyExercises.length === candidateApplyExercises.length ? '전체 해제' : '전체 선택'}
                     </button>
                   )}
                 </div>
@@ -1342,46 +2664,33 @@ function App() {
                 ) : (
                   <div className="preview-items-grid">
                     {candidateApplyExercises.map((ex) => {
-                      const isExcluded = !!excludedApplyExerciseKeys[ex.key]
+                      const isSelected = !!selectedApplyExerciseKeys[ex.key]
                       const activeIndex = includedApplyExercises.findIndex((item) => item.key === ex.key)
 
                       return (
                         <div
                           key={ex.key}
-                          className={`preview-item-card ${isExcluded ? 'excluded' : 'included'}`}
+                          className={`preview-item-card ${isSelected ? 'included' : 'excluded'}`}
                         >
                           <label className="preview-item-label">
                             <input
                               type="checkbox"
-                              checked={!isExcluded}
+                              checked={isSelected}
                               onChange={() => {
-                                setExcludedApplyExerciseKeys((prev) => ({
+                                setSelectedApplyExerciseKeys((prev) => ({
                                   ...prev,
                                   [ex.key]: !prev[ex.key]
                                 }))
                               }}
                             />
                             <span className="preview-ex-num">
-                              {!isExcluded ? `${activeIndex + 1}.` : '•'}
+                              {isSelected ? `${activeIndex + 1}.` : '•'}
                             </span>
                             <span className="preview-tpl-tag">[{ex.tplName}]</span>
                             <strong className="preview-ex-name">{ex.name}</strong>
                             <span className="preview-ex-sets">({ex.sets}세트)</span>
                           </label>
 
-                          <button
-                            type="button"
-                            className="preview-item-delete-btn"
-                            title="운동 제외/삭제"
-                            onClick={() => {
-                              setExcludedApplyExerciseKeys((prev) => ({
-                                ...prev,
-                                [ex.key]: !prev[ex.key]
-                              }))
-                            }}
-                          >
-                            ✕
-                          </button>
                         </div>
                       )
                     })}
@@ -1391,7 +2700,7 @@ function App() {
 
               <div className="modal-btn-row">
                 <button className="apply-action-btn" onClick={handleApplyTemplatesToDay}>
-                  선택한 템플릿 적용하기
+                  체크한 운동 추가하기
                 </button>
                 <button className="cancel-action-btn" onClick={() => setShowApplyModal(false)}>
                   취소
