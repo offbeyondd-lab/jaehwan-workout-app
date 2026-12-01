@@ -464,3 +464,12 @@ footer { display: flex; justify-content: space-between; border-top: 1px solid va
 	.template-table tbody tr:not(:has(.empty-row)) .order-btn { margin: 1px; padding: 3px 4px; }
 	.template-table tbody tr:not(:has(.empty-row)) .delete-ex-row-btn { padding: 5px 3px; font-size: 10px; }
 }
+.media-export-backdrop { position: fixed; inset: 0; z-index: 1000; background: rgba(0,0,0,.8); display: flex; align-items: center; justify-content: center; padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom)); }
+.media-export-dialog { width: min(100%, 560px); max-height: 92dvh; overflow: auto; background: #171816; color: #f2f3ee; border: 1px solid #55574f; border-radius: 12px; padding: 16px; display: grid; gap: 12px; }
+.media-export-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.media-export-header h2 { font-size: 18px; margin: 0; }
+.media-export-dialog img, .media-export-dialog video { display: block; width: 100%; max-height: 53dvh; object-fit: contain; background: #000; }
+.media-export-dialog button, .media-export-dialog a { min-height: 44px; padding: 10px 14px; border: 1px solid #6870ff; border-radius: 6px; color: #fff; background: #252735; text-align: center; }
+.media-export-dialog .media-export-share { background: #5661ff; }
+.media-export-dialog p { margin: 0; font-size: 14px; line-height: 1.6; }
+.exercise-autocomplete { min-width: 0; flex: 1; }

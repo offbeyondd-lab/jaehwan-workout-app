@@ -284,6 +284,7 @@ function App() {
   const [exerciseMuscles, setExerciseMuscles] = useState<Record<string, string>>(() => readStorage('workout-exercise-muscles', {}))
   const [exercisePickerMuscles, setExercisePickerMuscles] = useState<Record<string, string>>({})
   const [activeExercisePickerKey, setActiveExercisePickerKey] = useState<string | null>(null)
+  const [composingExerciseKey, setComposingExerciseKey] = useState<string | null>(null)
   const [memos, setMemos] = useState<Record<string, string>>(() => readStorage('workout-memos', {}))
   const [hiddenMemoFields, setHiddenMemoFields] = useState<Record<string, boolean>>(() => readStorage('workout-hidden-memos', {}))
   const [completed, setCompleted] = useState<Record<string, boolean>>(() => readStorage('workout-completed', {}))
@@ -303,6 +304,46 @@ function App() {
   const workoutVideoRef = useRef<HTMLVideoElement>(null)
   const videoRecorderRef = useRef<MediaRecorder | null>(null)
   const videoExportCancelledRef = useRef(false)
+  const videoCleanupRef = useRef<(() => void) | null>(null)
+  const videoAudioRef = useRef<{ context: AudioContext; source: MediaElementAudioSourceNode; destination: MediaStreamAudioDestinationNode; element: HTMLVideoElement } | null>(null)
+  const [exportFile, setExportFile] = useState<File | null>(null)
+  const [exportUrl, setExportUrl] = useState('')
+  const [exportMessage, setExportMessage] = useState('')
+  const [imageExporting, setImageExporting] = useState(false)
+
+  useEffect(() => {
+    if (!exportFile) { setExportUrl(''); return }
+    const url = URL.createObjectURL(exportFile)
+    setExportUrl(url)
+    // Keep the URL alive for Safari's preview/download hand-off.
+    return () => { window.setTimeout(() => URL.revokeObjectURL(url), 60000) }
+  }, [exportFile])
+
+  useEffect(() => () => {
+    videoExportCancelledRef.current = true
+    const recorder = videoRecorderRef.current
+    if (recorder && recorder.state !== 'inactive') recorder.stop()
+    videoCleanupRef.current?.()
+    const audio = videoAudioRef.current
+    if (audio) void audio.context.close()
+  }, [])
+
+  const shareExportFile = async () => {
+    if (!exportFile) return
+    setExportMessage('')
+    try {
+      if (!navigator.canShare?.({ files: [exportFile] }) || !navigator.share) {
+        setExportMessage('아래 파일 다운로드를 이용하세요. 아이폰에서는 미리보기를 길게 눌러 저장할 수도 있습니다.')
+        return
+      }
+      // This call is made directly from a new tap, after encoding is complete.
+      await navigator.share({ files: [exportFile] })
+    } catch (error) {
+      setExportMessage(error instanceof Error && error.name === 'AbortError'
+        ? '공유를 취소했습니다. 아래 버튼으로 다시 저장할 수 있습니다.'
+        : '공유 메뉴를 열지 못했습니다. 파일 다운로드 또는 미리보기로 저장해주세요.')
+    }
+  }
 
   // Template Management State
   const [templates, setTemplates] = useState<MuscleTemplate[]>(() => readStorage('workout-main-templates', defaultTemplates))
@@ -507,7 +548,7 @@ function App() {
   const visibleEmptySlotCount = Math.min(visibleEmptySlots[currentSlotVisibilityKey] ?? emptyExerciseIndices.length, emptyExerciseIndices.length)
   const visibleEmptyIndexSet = new Set(emptyExerciseIndices.slice(0, visibleEmptySlotCount))
   const displayedExerciseOrder = currentExerciseOrder.filter((index) =>
-    displayName(day.exercises[index], index).trim() !== '' || visibleEmptyIndexSet.has(index)
+    displayName(day.exercises[index], index).trim() !== '' || visibleEmptyIndexSet.has(index) || activeExercisePickerKey === currentKey(index)
   )
   const totalTargetSets = configuredIndices.reduce((total, index) => {
     const target = Number(settingsFor(day.exercises[index], selectedWeek, selectedDay, index).sets)
@@ -1065,7 +1106,10 @@ function App() {
 
   const toggleComplete = (index: number) => setCompleted((current) => ({ ...current, [currentKey(index)]: !current[currentKey(index)] }))
 
-  const saveInstagramImage = () => {
+  const saveInstagramImage = async () => {
+    setImageExporting(true)
+    setExportMessage('')
+    try {
     const now = new Date()
     const daysOfWeek = ['일', '월', '화', '수', '목', '금', '토']
     const daysOfWeekEng = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
@@ -1078,7 +1122,7 @@ function App() {
 
     const canvas = document.createElement('canvas')
     const context = canvas.getContext('2d')
-    if (!context) return
+    if (!context) throw new Error('이미지를 만들 수 없습니다. 다시 시도해주세요.')
 
     const width = 1080
     const cardPadding = 60
@@ -1239,11 +1283,13 @@ function App() {
     context.fillText(engDate, cardPadding + statBoxWidth, footerY)
     context.textAlign = 'left'
 
-    // Download / Save link
-    const link = document.createElement('a')
-    link.download = `INSTA-${selectedWeek}-${day.title}-${now.toISOString().slice(0, 10)}.png`
-    link.href = canvas.toDataURL('image/png')
-    link.click()
+    const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(
+      (result) => result ? resolve(result) : reject(new Error('이미지를 만들지 못했습니다. 다시 시도해주세요.')), 'image/png'
+    ))
+    setExportFile(new File([blob], `INSTA-${selectedWeek}-${day.title}-${now.toISOString().slice(0, 10)}.png`, { type: 'image/png' }))
+    } catch (error) {
+      setExportMessage(error instanceof Error ? error.message : '이미지 저장을 준비하지 못했습니다.')
+    } finally { setImageExporting(false) }
   }
 
   useEffect(() => () => {
@@ -1324,110 +1370,129 @@ function App() {
     const video = workoutVideoRef.current
     if (!video || !workoutVideoUrl || videoExporting) return
     if (typeof MediaRecorder === 'undefined' || typeof HTMLCanvasElement.prototype.captureStream !== 'function') {
-      setVideoExportMessage('현재 브라우저는 영상 저장을 지원하지 않습니다. 최신 Chrome 또는 Edge를 이용해주세요.')
+      setVideoExportMessage('이 브라우저에서는 영상 합성을 지원하지 않습니다. 최신 iOS의 Safari에서 열어주세요.')
+      return
+    }
+    if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth || !video.videoHeight) {
+      setVideoExportMessage('영상 로딩이 끝난 후 다시 눌러주세요. 재생되지 않는 영상은 다른 파일로 선택해주세요.')
       return
     }
 
     setVideoExporting(true)
+    setExportMessage('')
     videoExportCancelledRef.current = false
-    setVideoExportMessage('영상과 운동 기록을 합치는 중입니다...')
+    setVideoExportMessage('영상을 합치는 중입니다. 영상 길이만큼 시간이 걸리니 이 화면을 열어두세요.')
+    let outputStream: MediaStream | null = null
+    let animationFrame = 0
+    let recorder: MediaRecorder | null = null
+    let failure = ''
+    let silent = false
+    let cleaned = false
+    const onEnded = () => { if (recorder?.state === 'recording') recorder.stop() }
+    const onPlaybackError = () => {
+      failure = '영상 재생 중 오류가 발생했습니다. 다른 영상으로 다시 시도해주세요.'
+      if (recorder && recorder.state !== 'inactive') recorder.stop()
+    }
+    const cleanup = () => {
+      if (cleaned) return
+      cleaned = true
+      cancelAnimationFrame(animationFrame)
+      video.removeEventListener('ended', onEnded)
+      video.removeEventListener('error', onPlaybackError)
+      video.pause()
+      outputStream?.getTracks().forEach((track) => track.stop())
+      videoRecorderRef.current = null
+      videoCleanupRef.current = null
+    }
+    videoCleanupRef.current = cleanup
 
     try {
-      if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
-        await new Promise<void>((resolve, reject) => {
-          const timeout = window.setTimeout(() => reject(new Error('영상 읽기 시간이 초과됐습니다. MP4 또는 WebM 영상인지 확인해주세요.')), 15000)
-          video.addEventListener('loadeddata', () => {
-            window.clearTimeout(timeout)
-            resolve()
-          }, { once: true })
-          video.addEventListener('error', () => {
-            window.clearTimeout(timeout)
-            reject(new Error('영상을 읽을 수 없습니다. MP4 또는 WebM 영상을 선택해주세요.'))
-          }, { once: true })
-        })
-      }
-      if (videoExportCancelledRef.current) return
-      if (!video.videoWidth || !video.videoHeight) throw new Error('영상 크기를 확인할 수 없습니다. 다른 영상 파일을 선택해주세요.')
+      // Web Audio works on Safari, unlike HTMLMediaElement.captureStream().
+      // Create/resume it within this tap and reuse the source for repeated exports.
+      let audioResume: Promise<void> = Promise.resolve()
+      try {
+        if (!videoAudioRef.current || videoAudioRef.current.element !== video) {
+          const previous = videoAudioRef.current
+          if (previous) void previous.context.close()
+          const context = new AudioContext()
+          try {
+            const source = context.createMediaElementSource(video)
+            const destination = context.createMediaStreamDestination()
+            source.connect(destination)
+            source.connect(context.destination)
+            videoAudioRef.current = { context, source, destination, element: video }
+          } catch (error) { void context.close(); throw error }
+        }
+        audioResume = videoAudioRef.current.context.resume().catch(() => { silent = true })
+      } catch { silent = true }
 
-      const maxDimension = 1920
-      const scale = Math.min(1, maxDimension / video.videoWidth, maxDimension / video.videoHeight)
+      const scale = Math.min(1, 1920 / video.videoWidth, 1920 / video.videoHeight)
       const canvas = document.createElement('canvas')
-      canvas.width = Math.max(1, Math.round(video.videoWidth * scale))
-      canvas.height = Math.max(1, Math.round(video.videoHeight * scale))
+      canvas.width = Math.max(2, Math.round(video.videoWidth * scale / 2) * 2)
+      canvas.height = Math.max(2, Math.round(video.videoHeight * scale / 2) * 2)
       const context = canvas.getContext('2d')
       if (!context) throw new Error('영상 합성 화면을 만들 수 없습니다.')
-
-      const videoWithCapture = video as HTMLVideoElement & {
-        captureStream?: () => MediaStream
-        mozCaptureStream?: () => MediaStream
+      context.drawImage(video, 0, 0, canvas.width, canvas.height)
+      drawWorkoutReportOverlay(context, canvas.width, canvas.height)
+      outputStream = canvas.captureStream(30)
+      if (!silent && videoAudioRef.current) {
+        videoAudioRef.current.destination.stream.getAudioTracks().forEach((track) => outputStream!.addTrack(track.clone()))
       }
-      const sourceStream = videoWithCapture.captureStream?.() ?? videoWithCapture.mozCaptureStream?.()
-      if (!sourceStream) throw new Error('원본 영상의 오디오를 가져올 수 없습니다.')
-
-      const outputStream = canvas.captureStream(30)
-      sourceStream.getAudioTracks().forEach((track) => outputStream.addTrack(track))
-      const mimeType = [
-        'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-        'video/mp4;codecs=avc1.42E01E',
-        'video/webm;codecs=vp9,opus',
-        'video/webm;codecs=vp8,opus',
-        'video/webm'
-      ]
+      const mimeType = ['video/mp4', 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/webm;codecs=vp8,opus', 'video/webm']
         .find((type) => MediaRecorder.isTypeSupported(type))
-      const recorder = mimeType ? new MediaRecorder(outputStream, { mimeType }) : new MediaRecorder(outputStream)
-      const chunks: BlobPart[] = []
+      recorder = mimeType ? new MediaRecorder(outputStream, { mimeType }) : new MediaRecorder(outputStream)
+      const activeRecorder = recorder
       videoRecorderRef.current = recorder
-
-      recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) chunks.push(event.data)
-      }
+      const chunks: BlobPart[] = []
+      const filename = `${workoutVideoName.replace(/\.[^.]+$/, '')}-${selectedWeek}-${day.title}-운동기록`
+      recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data) }
       recorder.onerror = () => {
-        setVideoExportMessage('영상 저장 중 오류가 발생했습니다. 다시 시도해주세요.')
-        if (recorder.state !== 'inactive') recorder.stop()
+        failure = '영상 합성 중 오류가 발생했습니다. 다시 시도해주세요.'
+        if (activeRecorder.state !== 'inactive') activeRecorder.stop()
       }
       recorder.onstop = () => {
-        cancelAnimationFrame(animationFrame)
-        video.pause()
-        outputStream.getTracks().forEach((track) => track.stop())
-        sourceStream.getTracks().forEach((track) => track.stop())
-        videoRecorderRef.current = null
+        cleanup()
         setVideoExporting(false)
-
-        const outputType = mimeType || recorder.mimeType || 'video/webm'
-        const blob = new Blob(chunks, { type: outputType })
-        if (!blob.size) {
-          setVideoExportMessage('저장할 영상 데이터가 없습니다. 다시 시도해주세요.')
+        if (videoExportCancelledRef.current || failure) {
+          setVideoExportMessage(failure || '영상 합성을 취소했습니다.')
           return
         }
-        const downloadUrl = URL.createObjectURL(blob)
-        const link = document.createElement('a')
-        link.href = downloadUrl
+        const outputType = (activeRecorder.mimeType || mimeType || 'video/webm').split(';')[0]
+        const blob = new Blob(chunks, { type: outputType })
+        if (!blob.size) { setVideoExportMessage('저장할 영상 데이터가 없습니다. 다시 시도해주세요.'); return }
         const extension = outputType.includes('mp4') ? 'mp4' : 'webm'
-        link.download = `${workoutVideoName.replace(/\.[^.]+$/, '')}-${selectedWeek}-${day.title}-운동기록.${extension}`
-        link.click()
-        URL.revokeObjectURL(downloadUrl)
-        setVideoExportMessage('운동 기록을 합친 영상이 다운로드되었습니다.')
+        setExportFile(new File([blob], `${filename}.${extension}`, { type: outputType }))
+        setVideoExportMessage(silent ? '무음 영상이 준비됐습니다. 미리보기에서 저장해주세요.' : '합성 영상이 준비됐습니다. 미리보기에서 저장해주세요.')
       }
-
-      let animationFrame = 0
-      const drawFrame = () => {
-        if (recorder.state !== 'recording') return
-        context.drawImage(video, 0, 0, canvas.width, canvas.height)
-        drawWorkoutReportOverlay(context, canvas.width, canvas.height)
-        animationFrame = requestAnimationFrame(drawFrame)
-      }
-
+      video.addEventListener('ended', onEnded)
+      video.addEventListener('error', onPlaybackError)
+      video.pause()
       video.currentTime = 0
-      await video.play()
+      // Start playback during the tap; don't wait for encoding before requesting it.
+      const playing = video.play()
+      await Promise.all([playing, audioResume])
+      if (videoExportCancelledRef.current) { cleanup(); setVideoExporting(false); return }
       recorder.start(250)
+      const drawFrame = () => {
+        if (activeRecorder.state !== 'recording') return
+        try {
+          if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+            context.drawImage(video, 0, 0, canvas.width, canvas.height)
+            drawWorkoutReportOverlay(context, canvas.width, canvas.height)
+          }
+          animationFrame = requestAnimationFrame(drawFrame)
+        } catch {
+          failure = '영상 프레임을 합치지 못했습니다. 다른 영상으로 다시 시도해주세요.'
+          activeRecorder.stop()
+        }
+      }
       drawFrame()
-      video.addEventListener('ended', () => {
-        if (recorder.state !== 'inactive') recorder.stop()
-      }, { once: true })
     } catch (error) {
-      videoRecorderRef.current = null
+      failure = error instanceof Error ? error.message : '영상 저장에 실패했습니다.'
+      if (recorder && recorder.state !== 'inactive') recorder.stop()
+      cleanup()
       setVideoExporting(false)
-      setVideoExportMessage(error instanceof Error ? error.message : '영상 저장에 실패했습니다.')
+      setVideoExportMessage(failure)
     }
   }
 
@@ -2269,67 +2334,55 @@ function App() {
 
                       <div className="exercise-info">
                         <div className="exercise-title-line">
-                          {!hasName ? (() => {
-                            const pickerMuscle = exercisePickerMuscles[key] ?? templates[0]?.name ?? ''
-                            const pickerTemplate = templates.find((template) => template.name === pickerMuscle)
+                          {(() => {
+                            const pickerMuscle = exercisePickerMuscles[key] ?? exerciseMuscles[key] ?? (hasName ? muscleFor(exercise, selectedWeek, selectedDay, index) : templates[0]?.name) ?? ''
                             const query = name.trim().toLowerCase()
-                            const suggestions = pickerTemplate?.exercises
-                              .filter((templateExercise) => templateExercise.name.trim())
-                              .filter((templateExercise) => !query || templateExercise.name.toLowerCase().includes(query)) ?? []
+                            const suggestions = templates.find((template) => template.name === pickerMuscle)?.exercises
+                              .filter((item) => item.name.trim() && (!query || item.name.toLowerCase().includes(query))) ?? []
                             return (
-                              <div className="exercise-autocomplete">
-                                <select
-                                  className="exercise-category-picker"
-                                  aria-label="운동 부위 선택"
-                                  value={pickerMuscle}
-                                  onChange={(event) => {
-                                    setExercisePickerMuscles((current) => ({ ...current, [key]: event.target.value }))
-                                    setNames((current) => ({ ...current, [key]: '' }))
-                                    setActiveExercisePickerKey(key)
-                                  }}
-                                >
-                                  {templates.map((template) => <option key={template.id} value={template.name}>{template.name}</option>)}
-                                </select>
-                                <input
-                                  className="exercise-name-input"
-                                  placeholder="운동 검색 또는 입력"
-                                  value={name}
+                              <div className="exercise-autocomplete" onBlur={(event) => {
+                                if (!event.currentTarget.contains(event.relatedTarget)) {
+                                  setActiveExercisePickerKey((current) => current === key ? null : current)
+                                  setComposingExerciseKey(null)
+                                }
+                              }}>
+                                {(!hasName || activeExercisePickerKey === key) && (
+                                  <select key="category" className="exercise-category-picker" aria-label="운동 부위 선택"
+                                    value={pickerMuscle} onChange={(event) => {
+                                      const muscle = event.target.value
+                                      setExercisePickerMuscles((current) => ({ ...current, [key]: muscle }))
+                                      setExerciseMuscles((current) => ({ ...current, [key]: muscle }))
+                                      setActiveExercisePickerKey(key)
+                                    }}>
+                                    {templates.map((template) => <option key={template.id} value={template.name}>{template.name}</option>)}
+                                  </select>
+                                )}
+                                <input key="name" className="exercise-name-input" placeholder="운동 검색 또는 입력"
+                                  aria-label={`${position + 1}번 운동 이름`} title={name} value={name}
+                                  autoComplete="off" autoCorrect="off" spellCheck={false}
                                   onFocus={() => setActiveExercisePickerKey(key)}
+                                  onCompositionStart={() => setComposingExerciseKey(key)}
+                                  onCompositionEnd={() => setComposingExerciseKey(null)}
                                   onChange={(event) => {
                                     const value = event.target.value
                                     setNames((current) => ({ ...current, [key]: value }))
                                     setExerciseMuscles((current) => ({ ...current, [key]: pickerMuscle }))
-                                    setActiveExercisePickerKey(key)
                                   }}
                                 />
-                                {activeExercisePickerKey === key && query && suggestions.length > 0 ? (
+                                {activeExercisePickerKey === key && composingExerciseKey !== key && query && suggestions.length > 0 ? (
                                   <div className="exercise-suggestion-list" role="listbox" aria-label={`${pickerMuscle} 운동 검색 결과`}>
                                     {suggestions.map((suggestion) => (
-                                      <button
-                                        type="button"
-                                        role="option"
-                                        aria-selected="false"
-                                        key={suggestion.id}
-                                        onMouseDown={(event) => event.preventDefault()}
-                                        onClick={() => selectTemplateExerciseForSlot(key, pickerMuscle, suggestion)}
-                                      >
-                                        <span>{suggestion.name}</span>
-                                        <small>{suggestion.sets}세트</small>
+                                      <button type="button" role="option" aria-selected="false" key={suggestion.id}
+                                        onPointerDown={(event) => event.preventDefault()}
+                                        onClick={() => selectTemplateExerciseForSlot(key, pickerMuscle, suggestion)}>
+                                        <span>{suggestion.name}</span><small>{suggestion.sets}세트</small>
                                       </button>
                                     ))}
                                   </div>
                                 ) : null}
                               </div>
                             )
-                          })() : (
-                            <input
-                              className="exercise-name-input"
-                              placeholder="운동종목 입력"
-                              title={name}
-                              value={name}
-                              onChange={(event) => setNames((current) => ({ ...current, [key]: event.target.value }))}
-                            />
-                          )}
+                          })()}
                           {name ? (
                             <button className="history-button" onClick={() => setHistoryExercise(name)}>
                               History
@@ -2466,18 +2519,19 @@ function App() {
                   🗑️ 미사용 운동 제거 <span>({emptyExerciseIndices.length}개)</span>
                 </button>
               )}
-              <button className="save-insta-btn" onClick={saveInstagramImage}>
-                📸 이미지 저장하기 <span>↓</span>
+              <button className="save-insta-btn" disabled={imageExporting || videoExporting} onClick={() => void saveInstagramImage()}>
+                {imageExporting ? '이미지 준비 중…' : '📸 이미지 저장하기'} <span>↓</span>
               </button>
+              {!exportFile && exportMessage ? <p role="status">{exportMessage}</p> : null}
               <section className="workout-video-tool">
                 <h3>운동 영상 + 오늘 기록</h3>
                 <label className="video-file-button">
                   {workoutVideoName ? '다른 영상 선택' : '내 영상 선택'}
-                  <input type="file" accept="video/*" onChange={handleWorkoutVideoChange} />
+                  <input type="file" accept="video/*" disabled={videoExporting} onChange={handleWorkoutVideoChange} />
                 </label>
                 {workoutVideoUrl ? (
                   <div className="workout-video-preview">
-                    <video ref={workoutVideoRef} src={workoutVideoUrl} controls playsInline />
+                    <video ref={workoutVideoRef} src={workoutVideoUrl} controls={!videoExporting} playsInline preload="auto" />
                     <div className="video-report-overlay">
                       <strong>{selectedWeek} {day.title} · {currentFocus}</strong>
                       <span>{completedCount}/{configuredCount} 운동 완료 · 볼륨 {configuredIndices.reduce((total, index) => total + volumeFor(day.exercises[index], selectedWeek, selectedDay, index), 0).toLocaleString()}kg</span>
@@ -2495,6 +2549,7 @@ function App() {
                   disabled={!workoutVideoUrl}
                   onClick={() => {
                     if (videoExporting) {
+                      videoExportCancelledRef.current = true
                       const recorder = videoRecorderRef.current
                       if (recorder && recorder.state !== 'inactive') recorder.stop()
                       else {
@@ -2507,10 +2562,10 @@ function App() {
                     else void saveWorkoutVideo()
                   }}
                 >
-                  {videoExporting ? '영상 저장 중지' : '기록을 영상에 넣어 저장'}
+                  {videoExporting ? '영상 합성 취소' : '기록을 영상에 넣어 저장'}
                 </button>
                 {videoExportMessage ? <p className="video-export-message" role="status">{videoExportMessage}</p> : null}
-                <p className="video-export-note">영상과 기록은 이 기기에서 합성됩니다. MP4 저장을 지원하지 않는 경우 WebM으로 저장됩니다.</p>
+                <p className="video-export-note">합성이 끝나면 미리보기에서 저장 버튼을 눌러주세요. 아이폰은 공유 메뉴의 ‘비디오 저장’을 이용하세요. MP4를 지원하지 않는 기기는 WebM 파일로 다운로드됩니다.</p>
               </section>
             </aside>
           </section>
@@ -2770,6 +2825,21 @@ function App() {
         </div>
       ) : null}
 
+      {exportFile && exportUrl ? (
+        <div className="media-export-backdrop">
+          <section className="media-export-dialog" role="dialog" aria-modal="true" aria-labelledby="media-export-title">
+            <div className="media-export-header">
+              <h2 id="media-export-title">{exportFile.type.startsWith('image/') ? '오늘 운동 이미지' : '오늘 운동 합성 영상'}</h2>
+              <button type="button" onClick={() => { setExportFile(null); setExportMessage('') }} aria-label="저장 미리보기 닫기">닫기</button>
+            </div>
+            {exportFile.type.startsWith('image/') ? <img src={exportUrl} alt="오늘 운동 루틴과 기록" /> : <video src={exportUrl} controls playsInline preload="metadata" />}
+            <p>아래 저장 버튼을 누른 뒤 공유 메뉴에서 ‘이미지 저장’ 또는 ‘비디오 저장’을 선택하세요.</p>
+            <button type="button" className="media-export-share" onClick={() => void shareExportFile()}>사진 앱에 저장 / 공유</button>
+            <a href={exportUrl} download={exportFile.name} target="_blank" rel="noopener noreferrer">파일로 다운로드 / 열기</a>
+            {exportMessage ? <p role="status">{exportMessage}</p> : null}
+          </section>
+        </div>
+      ) : null}
     </main>
   )
 }
