@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
+import { recordingDate, recordingDateLabel, formatDailyExercise, upsertDailyRecording, assignExerciseSlots } from './dailyRecording'
+import type { DailyRecording } from './dailyRecording'
 
 type Exercise = { name: string; muscle: string; sets: number; weight?: number; note?: string }
 type WorkoutDay = { title: string; focus: string; exercises: Exercise[] }
@@ -237,7 +239,7 @@ const templateStartWeight = (exercise: Pick<TemplateExercise, 'name' | 'oneRm'>)
   estimatedStartWeightFromOneRm(exercise.oneRm ?? '') || initialHypertrophyWeight(exercise.name)
 
 function App() {
-  const [activeView, setActiveView] = useState<'workout' | 'summary' | 'template'>(() => readStorage('workout-active-view', 'workout'))
+  const [activeView, setActiveView] = useState<'workout' | 'summary' | 'template' | 'daily'>(() => readStorage('workout-active-view', 'workout'))
   const [selectedWeek, setSelectedWeek] = useState(() => readStorage('workout-selected-week', 'W1'))
   const [routineTargetWeeks, setRoutineTargetWeeks] = useState<string[]>([])
   const [showRoutineWeekPicker, setShowRoutineWeekPicker] = useState(false)
@@ -289,6 +291,9 @@ function App() {
   const [hiddenMemoFields, setHiddenMemoFields] = useState<Record<string, boolean>>(() => readStorage('workout-hidden-memos', {}))
   const [completed, setCompleted] = useState<Record<string, boolean>>(() => readStorage('workout-completed', {}))
   const [history, setHistory] = useState<HistoryEntry[]>(() => readStorage('workout-history', []))
+  const [dailyRecordings, setDailyRecordings] = useState<DailyRecording[]>(() => readStorage('workout-daily-recordings', []))
+  const [dailyRecordMessage, setDailyRecordMessage] = useState('')
+  const [dailyCopyMessage, setDailyCopyMessage] = useState('')
   const [historyExercise, setHistoryExercise] = useState<string | null>(null)
 
   // Day Focus & Selected Muscle Groups State
@@ -333,15 +338,18 @@ function App() {
     setExportMessage('')
     try {
       if (!navigator.canShare?.({ files: [exportFile] }) || !navigator.share) {
-        setExportMessage('아래 파일 다운로드를 이용하세요. 아이폰에서는 미리보기를 길게 눌러 저장할 수도 있습니다.')
+        const link = document.createElement('a')
+        link.href = exportUrl
+        link.download = exportFile.name
+        link.click()
         return
       }
       // This call is made directly from a new tap, after encoding is complete.
       await navigator.share({ files: [exportFile] })
     } catch (error) {
       setExportMessage(error instanceof Error && error.name === 'AbortError'
-        ? '공유를 취소했습니다. 아래 버튼으로 다시 저장할 수 있습니다.'
-        : '공유 메뉴를 열지 못했습니다. 파일 다운로드 또는 미리보기로 저장해주세요.')
+        ? ''
+        : '공유 메뉴를 열지 못했습니다. 저장 버튼을 다시 눌러주세요.')
     }
   }
 
@@ -567,6 +575,7 @@ function App() {
       'workout-hidden-memos': hiddenMemoFields,
       'workout-completed': completed,
       'workout-history': history,
+      'workout-daily-recordings': dailyRecordings,
       'workout-main-templates': templates,
       'workout-day-muscles': dayMuscles,
       'workout-day-focuses': dayFocuses,
@@ -596,7 +605,7 @@ function App() {
 
   useEffect(() => {
     persistAppData(getSavedValues())
-  }, [reps, setWeights, overrides, names, exerciseMuscles, memos, hiddenMemoFields, completed, history, templates, dayMuscles, dayFocuses, exerciseOrders, visibleEmptySlots, savedRoutines, activeView, selectedWeek, selectedDay, applyToAllWeeks])
+  }, [reps, setWeights, overrides, names, exerciseMuscles, memos, hiddenMemoFields, completed, history, dailyRecordings, templates, dayMuscles, dayFocuses, exerciseOrders, visibleEmptySlots, savedRoutines, activeView, selectedWeek, selectedDay, applyToAllWeeks])
 
   const buildRoutineForWeek = (week: string, name: string): SavedRoutine => ({
     id: `routine-${Date.now()}`,
@@ -850,6 +859,8 @@ function App() {
     const nextExerciseMuscles = { ...exerciseMuscles }
     const nextOverrides = { ...overrides }
     const nextReps = { ...reps }
+    const nextWeights = { ...setWeights }
+    const nextHidden = { ...hiddenMemoFields }
     const nextMemos = { ...memos }
     const nextCompleted = { ...completed }
     const nextOrders = { ...exerciseOrders }
@@ -874,6 +885,10 @@ function App() {
         nextOverrides[targetKey] = { ...sourceSettings }
         nextReps[sourceKey] = recordsFor(week, targetDayIndex, slot)
         nextReps[targetKey] = recordsFor(week, sourceDayIndex, slot)
+        nextWeights[sourceKey] = setWeightsFor(week, targetDayIndex, slot)
+        nextWeights[targetKey] = setWeightsFor(week, sourceDayIndex, slot)
+        nextHidden[sourceKey] = !!hiddenMemoFields[targetKey]
+        nextHidden[targetKey] = !!hiddenMemoFields[sourceKey]
         nextMemos[sourceKey] = memos[targetKey] ?? ''
         nextMemos[targetKey] = memos[sourceKey] ?? ''
         nextCompleted[sourceKey] = !!completed[targetKey]
@@ -897,6 +912,8 @@ function App() {
     setExerciseMuscles(nextExerciseMuscles)
     setOverrides(nextOverrides)
     setReps(nextReps)
+    setSetWeights(nextWeights)
+    setHiddenMemoFields(nextHidden)
     setMemos(nextMemos)
     setCompleted(nextCompleted)
     setExerciseOrders(nextOrders)
@@ -907,6 +924,7 @@ function App() {
   const handleWorkoutDayDragStart = (event: React.PointerEvent<HTMLElement>, sourceDayIndex: number) => {
     if (sourceDayIndex > 4) return
     event.preventDefault()
+    event.stopPropagation()
     setDraggedWorkoutDayIndex(sourceDayIndex)
 
     const getTargetDay = (pointerEvent: PointerEvent) => {
@@ -1497,45 +1515,62 @@ function App() {
   }
 
   const finishWorkout = () => {
-    if (isAllCompleted) {
-      setCompleted((current) => {
-        const next = { ...current }
-        configuredIndices.forEach((index) => {
-          next[currentKey(index)] = false
-        })
-        return next
-      })
-    } else {
-      const date = new Date().toLocaleDateString('ko-KR', { year: 'numeric', month: 'short', day: 'numeric' })
-      const entries = configuredIndices
-        .map((index) => {
-          const exercise = day.exercises[index]
-          const settings = settingsFor(exercise, selectedWeek, selectedDay, index)
-          const name = displayName(exercise, index)
-          return {
-            id: `${Date.now()}-${index}`,
-            name,
-            date,
-            week: selectedWeek,
-            day: day.title,
-            sets: settings.sets,
-            weight: settings.weight,
-            setWeights: setWeightsFor(selectedWeek, selectedDay, index),
-            unit: settings.unit,
-            reps: recordsFor(selectedWeek, selectedDay, index)
-          }
-        })
-        .filter((entry) => entry.name.trim() !== '' || entry.reps.some((r) => r !== ''))
-
-      setHistory((current) => [...entries, ...current])
-      setCompleted((current) => {
-        const next = { ...current }
-        configuredIndices.forEach((index) => {
-          next[currentKey(index)] = true
-        })
-        return next
-      })
+    if (!configuredCount) return
+    const now = new Date()
+    const date = recordingDate(now)
+    const orderedIndices = currentExerciseOrder.filter((index) => displayName(day.exercises[index], index).trim())
+    const entry: DailyRecording = {
+      id: `${date}-${selectedWeek}-${selectedDay}`, date, week: selectedWeek,
+      day: day.title, focus: currentFocus, savedAt: now.toISOString(),
+      exercises: orderedIndices.map((index) => ({
+        name: displayName(day.exercises[index], index),
+        unit: settingsFor(day.exercises[index], selectedWeek, selectedDay, index).unit,
+        reps: recordsFor(selectedWeek, selectedDay, index),
+        weights: setWeightsFor(selectedWeek, selectedDay, index),
+      })),
     }
+    const nextDaily = upsertDailyRecording(dailyRecordings, entry)
+    const nextCompleted = { ...completed }
+    orderedIndices.forEach((index) => { nextCompleted[currentKey(index)] = true })
+    const entries = orderedIndices.map((index) => {
+      const settings = settingsFor(day.exercises[index], selectedWeek, selectedDay, index)
+      return {
+        id: `daily-${entry.id}-${index}`, name: displayName(day.exercises[index], index),
+        date: recordingDateLabel(date), week: selectedWeek, day: day.title,
+        sets: settings.sets, weight: settings.weight, unit: settings.unit,
+        setWeights: setWeightsFor(selectedWeek, selectedDay, index),
+        reps: recordsFor(selectedWeek, selectedDay, index), completed: true,
+      }
+    })
+    const nextHistory = [...entries, ...history.filter((item) => !item.id.startsWith(`daily-${entry.id}-`))]
+    if (!persistAppData({ ...getSavedValues(), 'workout-daily-recordings': nextDaily, 'workout-completed': nextCompleted, 'workout-history': nextHistory })) {
+      setDailyRecordMessage('저장 공간이 부족해 기록을 저장하지 못했습니다.')
+      return
+    }
+    setDailyRecordings(nextDaily)
+    setHistory(nextHistory)
+    setCompleted(nextCompleted)
+    setDailyRecordMessage(`${recordingDateLabel(date)} · ${day.title} 기록 저장됨`)
+  }
+
+  const clearWorkoutCompletion = () => {
+    setCompleted((current) => {
+      const next = { ...current }
+      configuredIndices.forEach((index) => { next[currentKey(index)] = false })
+      return next
+    })
+    setDailyRecordMessage('완료 표시를 해제했습니다. Daily Recording 기록은 유지됩니다.')
+  }
+
+  const dailyDates = [...new Set(dailyRecordings.map((record) => record.date))].sort((a, b) => b.localeCompare(a))
+  const dailyRecordingText = dailyDates.map((date) => [
+    recordingDateLabel(date),
+    ...dailyRecordings.filter((record) => record.date === date).map((record) =>
+      `${record.week} ${record.day} · ${record.focus}\n${record.exercises.map(formatDailyExercise).join('\n')}`),
+  ].join('\n')).join('\n\n')
+  const copyDailyRecordings = async () => {
+    try { await navigator.clipboard.writeText(dailyRecordingText); setDailyCopyMessage('기록을 복사했습니다.') }
+    catch { setDailyCopyMessage('기록의 텍스트를 길게 눌러 복사해주세요.') }
   }
 
   // --- Day Main Muscle Chip Toggle Handler ---
@@ -1562,16 +1597,8 @@ function App() {
       return
     }
 
-    const matchingTemplates = templates.filter((template) => currentList.includes(template.name))
-    const matchingTemplateIds = matchingTemplates.map((template) => template.id)
+    handleOpenApplyModal(currentList)
 
-    setSelectedApplyTemplateIds(matchingTemplateIds)
-    setSelectedApplyExerciseKeys(Object.fromEntries(matchingTemplates.flatMap((template) =>
-      template.exercises
-        .filter((exercise) => exercise.name.trim() !== '' && exercise.includeInWorkout !== false)
-        .map((exercise) => [`${template.id}-${exercise.id}-${exercise.name}`, true])
-    )))
-    setShowApplyModal(true)
   }
 
   // --- Select Day Handler ---
@@ -1738,92 +1765,87 @@ function App() {
     setActiveView('workout')
   }
 
-  // Candidate exercises for template apply modal
-  const candidateApplyExercises = selectedApplyTemplateIds.flatMap((tplId) => {
-    const tpl = templates.find((t) => t.id === tplId)
-    if (!tpl) return []
-    return tpl.exercises
-      .filter((e) => e.name.trim() !== '' && e.includeInWorkout !== false)
-      .map((ex, idx) => ({
-        key: `${tpl.id}-${ex.id || idx}-${ex.name}`,
-        tplId: tpl.id,
-        tplName: tpl.name,
-        name: ex.name,
-        sets: ex.sets,
-        oneRm: ex.oneRm
-      }))
+  type ApplyExercise = { key: string; tplName: string; name: string; sets: number; oneRm?: string; sourceIndex?: number }
+  const currentApplyExercises: ApplyExercise[] = currentExerciseOrder
+    .filter((index) => displayName(day.exercises[index], index).trim())
+    .map((index) => ({
+      key: `current-${index}`, sourceIndex: index,
+      tplName: muscleFor(day.exercises[index], selectedWeek, selectedDay, index),
+      name: displayName(day.exercises[index], index),
+      sets: Number(settingsFor(day.exercises[index], selectedWeek, selectedDay, index).sets) || 0,
+    }))
+  const candidateApplyExercises: ApplyExercise[] = [...currentApplyExercises]
+  selectedApplyTemplateIds.forEach((tplId) => {
+    const tpl = templates.find((item) => item.id === tplId)
+    tpl?.exercises.filter((ex) => ex.name.trim() && ex.includeInWorkout !== false).forEach((ex) => {
+      if (!candidateApplyExercises.some((item) => item.name.trim() === ex.name.trim())) {
+        candidateApplyExercises.push({ key: `${tpl!.id}-${ex.id}-${ex.name}`, tplName: tpl!.name, name: ex.name, sets: ex.sets, oneRm: ex.oneRm })
+      }
+    })
   })
-
   const includedApplyExercises = candidateApplyExercises.filter((ex) => selectedApplyExerciseKeys[ex.key])
 
-  // --- Day View Template Application Modal ---
-  const handleOpenApplyModal = () => {
-    setSelectedApplyTemplateIds([])
-    setSelectedApplyExerciseKeys({})
+  const handleOpenApplyModal = (additionalMuscles: string[] = []) => {
+    const muscles = new Set([...currentApplyExercises.map((ex) => ex.tplName), ...additionalMuscles])
+    setSelectedApplyTemplateIds(templates.filter((tpl) => muscles.has(tpl.name)).map((tpl) => tpl.id))
+    setSelectedApplyExerciseKeys(Object.fromEntries(currentApplyExercises.map((ex) => [ex.key, true])))
     setShowApplyModal(true)
   }
 
   const handleToggleApplyTemplate = (templateId: string) => {
     const isSelected = selectedApplyTemplateIds.includes(templateId)
     const template = templates.find((item) => item.id === templateId)
+    if (!template) return
     setSelectedApplyTemplateIds((current) => isSelected ? current.filter((id) => id !== templateId) : [...current, templateId])
     setSelectedApplyExerciseKeys((current) => {
       const next = { ...current }
-      Object.keys(next).filter((key) => key.startsWith(`${templateId}-`)).forEach((key) => delete next[key])
-      if (!isSelected && template) {
-        template.exercises
-          .filter((exercise) => exercise.name.trim() !== '' && exercise.includeInWorkout !== false)
-          .forEach((exercise) => { next[`${template.id}-${exercise.id}-${exercise.name}`] = true })
-      }
+      currentApplyExercises.filter((ex) => ex.tplName === template.name).forEach((ex) => { next[ex.key] = !isSelected })
+      template.exercises.filter((ex) => ex.name.trim() && ex.includeInWorkout !== false).forEach((ex) => {
+        const existing = currentApplyExercises.find((item) => item.name.trim() === ex.name.trim())
+        next[existing?.key ?? `${template.id}-${ex.id}-${ex.name}`] = !isSelected
+      })
       return next
     })
   }
 
   const handleApplyTemplatesToDay = () => {
-    if (includedApplyExercises.length === 0) {
-      alert('DAY에 추가할 운동을 하나 이상 체크해주세요.')
-      return
-    }
-
-    const exercisesToApply = includedApplyExercises
-    if (exercisesToApply.length > 10) {
-      alert('한 DAY에는 최대 10개 운동까지 추가할 수 있습니다.')
-      return
-    }
-
+    if (includedApplyExercises.length > 10) { alert('한 DAY에는 최대 10개 운동까지 설정할 수 있습니다.'); return }
     const targetWeeks = applyToAllWeeks ? weeks : [selectedWeek]
-    const selectedMuscleNames = Array.from(new Set(exercisesToApply.map((e) => e.tplName)))
-
-    const newNames: Record<string, string> = { ...names }
-    const newOverrides: ExerciseOverrides = { ...overrides }
-
+    const nextNames = { ...names }, nextMuscles = { ...exerciseMuscles }, nextOverrides = { ...overrides }
+    const nextReps = { ...reps }, nextWeights = { ...setWeights }, nextMemos = { ...memos }
+    const nextCompleted = { ...completed }, nextHidden = { ...hiddenMemoFields }, nextOrders = { ...exerciseOrders }
     targetWeeks.forEach((week) => {
-      workoutDays[selectedDay].exercises.forEach((baseExercise, index) => {
-        const key = keyFor(week, selectedDay, index)
-        const item = exercisesToApply[index]
-        const previousName = names[key] ?? baseExercise.name
-        newNames[key] = item?.name ?? ''
-        const initialWeight = week === 'W1' && item ? templateStartWeight(item) : ''
-        const applyOneRm = week === 'W1' && !!estimatedStartWeightFromOneRm(item?.oneRm ?? '')
-        newOverrides[key] = item
-          ? {
-              sets: item.sets.toString(),
-              weight: applyOneRm ? initialWeight : previousName === item.name ? overrides[key]?.weight || initialWeight : initialWeight,
-              unit: applyOneRm ? 'kg' : previousName === item.name ? overrides[key]?.unit ?? 'kg' : 'kg'
-            }
+      const previousNames = day.exercises.map((ex, index) => names[keyFor(week, selectedDay, index)] ?? ex.name)
+      const slots = assignExerciseSlots(previousNames, includedApplyExercises.map((ex) => ex.name),
+        includedApplyExercises.map((ex) => week === selectedWeek ? ex.sourceIndex : undefined))
+      const selectedBySlot = new Map(slots.map((slot, index) => [slot, includedApplyExercises[index]]))
+      day.exercises.forEach((baseExercise, slot) => {
+        const key = keyFor(week, selectedDay, slot)
+        const item = selectedBySlot.get(slot)
+        const retained = !!item && previousNames[slot] === item.name
+        nextNames[key] = item?.name ?? ''
+        nextMuscles[key] = item?.tplName ?? ''
+        const previousSettings = settingsFor(baseExercise, week, selectedDay, slot)
+        nextOverrides[key] = item
+          ? retained ? previousSettings : { sets: String(item.sets), weight: week === 'W1' ? templateStartWeight(item) : '', unit: 'kg' }
           : { sets: '', weight: '', unit: 'kg' }
+        if (!retained) {
+          delete nextReps[key]; delete nextWeights[key]; delete nextMemos[key]; delete nextHidden[key]; delete nextCompleted[key]
+        }
       })
+      nextOrders[`${week}-${selectedDay}`] = [...slots, ...day.exercises.map((_, i) => i).filter((i) => !slots.includes(i))]
     })
-
-    if (selectedMuscleNames.length > 0) {
-      setDayMuscles((prev) => ({ ...prev, [selectedDay]: selectedMuscleNames }))
-      setDayFocuses((prev) => ({ ...prev, [selectedDay]: selectedMuscleNames.join(' + ') }))
-    }
-
-    setNames(newNames)
-    setOverrides(newOverrides)
-    setShowApplyModal(false)
-    setShowDayPicker(false)
+    const muscles = [...new Set(includedApplyExercises.map((ex) => ex.tplName))]
+    const nextDayMuscles = { ...dayMuscles, [selectedDay]: muscles }
+    const nextFocuses = { ...dayFocuses, [selectedDay]: muscles.join(' + ') || '자율 운동' }
+    if (!persistAppData({ ...getSavedValues(), 'workout-names': nextNames, 'workout-exercise-muscles': nextMuscles,
+      'workout-overrides': nextOverrides, 'workout-reps': nextReps, 'workout-set-weights': nextWeights,
+      'workout-memos': nextMemos, 'workout-hidden-memos': nextHidden, 'workout-completed': nextCompleted,
+      'workout-exercise-orders': nextOrders, 'workout-day-muscles': nextDayMuscles, 'workout-day-focuses': nextFocuses })) return
+    setNames(nextNames); setExerciseMuscles(nextMuscles); setOverrides(nextOverrides)
+    setReps(nextReps); setSetWeights(nextWeights); setMemos(nextMemos); setHiddenMemoFields(nextHidden)
+    setCompleted(nextCompleted); setExerciseOrders(nextOrders); setDayMuscles(nextDayMuscles); setDayFocuses(nextFocuses)
+    setShowApplyModal(false); setShowDayPicker(false)
   }
 
   // Filter templates for search/chip bar in Template Setting
@@ -1862,6 +1884,9 @@ function App() {
           >
             TOTAL SUMMARY
           </button>
+          <button className={activeView === 'daily' ? 'total-active' : ''} onClick={() => setActiveView('daily')}>
+            Daily Recording
+          </button>
           <select
             aria-label="운동 주차 선택"
             className={activeView === 'workout' ? 'week-select active' : 'week-select'}
@@ -1872,6 +1897,28 @@ function App() {
           </select>
         </div>
       </section>
+
+      {activeView === 'daily' ? (
+        <section className="daily-recording" aria-label="Daily Recording">
+          <div className="daily-recording-header">
+            <div><p className="eyebrow">운동 일지</p><h2>Daily Recording</h2></div>
+            <button onClick={() => void copyDailyRecordings()} disabled={!dailyRecordings.length}>전체 기록 복사</button>
+            <button onClick={() => setActiveView('workout')}>운동 기록으로</button>
+          </div>
+          {dailyCopyMessage ? <p role="status">{dailyCopyMessage}</p> : null}
+          {!dailyRecordings.length ? <p className="daily-empty">운동 완료를 누르면 날짜별 운동 기록이 여기에 쌓입니다.</p> : dailyDates.map((date) => (
+            <article className="daily-date" key={date}>
+              <h3>{recordingDateLabel(date)}</h3>
+              {dailyRecordings.filter((record) => record.date === date).map((record) => (
+                <div className="daily-session" key={record.id}>
+                  <p className="daily-session-title">{record.week} {record.day} · {record.focus}</p>
+                  {record.exercises.map((exercise, index) => <p className="daily-exercise" key={index}>{formatDailyExercise(exercise, index)}</p>)}
+                </div>
+              ))}
+            </article>
+          ))}
+        </section>
+      ) : null}
 
       {/* --- VIEW 1: TEMPLATE SETTING VIEW --- */}
       {activeView === 'template' ? (
@@ -2227,7 +2274,7 @@ function App() {
                 title={index < 5 ? '손잡이를 드래그해 이 DAY와 루틴 및 기록을 교환' : '운동을 이 DAY로 드래그하여 이동'}
                 onClick={() => handleSelectDay(index)}
               >
-                {index < 5 ? <span className="day-drag-grip" aria-hidden="true" onPointerDown={(event) => handleWorkoutDayDragStart(event, index)}>⋮⋮</span> : null}
+                {index < 5 ? <span className="day-drag-grip" aria-hidden="true" onPointerDown={(event) => handleWorkoutDayDragStart(event, index)} onClick={(event) => event.stopPropagation()}>⠿</span> : null}
                 <span>{workout.title}</span>
                 <strong>{dayFocuses[index] || workout.focus}</strong>
               </button>
@@ -2290,7 +2337,7 @@ function App() {
                   >
                     ← 되돌리기
                   </button>
-                  <button className="load-template-btn" onClick={handleOpenApplyModal}>
+                  <button className="load-template-btn" onClick={() => handleOpenApplyModal()}>
                     📋 상세 템플릿 목록
                   </button>
                   <span className="progress-label">{completedCount} / {configuredCount} 완료</span>
@@ -2511,9 +2558,11 @@ function App() {
             </div>
 
             <aside className="summary-panel">
-              <button className="finish-button" onClick={finishWorkout}>
-                {isAllCompleted ? '운동 완료 해제' : '운동 완료 처리'} <span>→</span>
+              <button className="finish-button" disabled={!configuredCount} onClick={finishWorkout}>
+                운동 완료 · 기록 저장 <span>→</span>
               </button>
+              {dailyRecordMessage ? <p className="daily-save-status" role="status">{dailyRecordMessage}</p> : null}
+              {isAllCompleted ? <button className="clear-unused-btn" onClick={clearWorkoutCompletion}>운동 완료 표시 해제</button> : null}
               {emptyExerciseIndices.length > 0 && visibleEmptySlotCount > 0 && (
                 <button className="clear-unused-btn" onClick={clearUnusedExercises}>
                   🗑️ 미사용 운동 제거 <span>({emptyExerciseIndices.length}개)</span>
@@ -2671,12 +2720,12 @@ function App() {
             <button className="history-close" onClick={() => setShowApplyModal(false)}>×</button>
             <div className="history-modal-head">
               <p className="eyebrow">TEMPLATE LOADER</p>
-              <h2>Main Workout Template 불러오기</h2>
+              <h2>{day.title} 운동 설정</h2>
             </div>
             <div className="apply-modal-body">
               <p className="apply-desc">
-                체크한 운동만 <strong>{selectedWeek} / {day.title}</strong>의 빈 칸에 추가됩니다.<br />
-                체크하지 않은 운동은 템플릿 목록에 그대로 남아 있습니다. DAY당 최대 10개까지 추가할 수 있습니다.
+                <strong>{selectedWeek} / {day.title}</strong>에 저장된 운동이 체크되어 있습니다.<br />
+                선택을 변경하고 저장하면 이 DAY의 운동 목록에 반영됩니다. 최대 10개까지 설정할 수 있습니다.
               </p>
 
               <div className="template-checkbox-grid">
@@ -2698,7 +2747,7 @@ function App() {
               <div className="apply-preview-box">
                 <div className="preview-box-header">
                   <p className="eyebrow">
-                    DAY에 추가할 운동 ({includedApplyExercises.length}개 선택됨)
+                    DAY에 설정할 운동 ({includedApplyExercises.length}개 선택됨)
                   </p>
                   {candidateApplyExercises.length > 0 && (
                     <button
@@ -2755,7 +2804,7 @@ function App() {
 
               <div className="modal-btn-row">
                 <button className="apply-action-btn" onClick={handleApplyTemplatesToDay}>
-                  체크한 운동 추가하기
+                  DAY 운동 저장
                 </button>
                 <button className="cancel-action-btn" onClick={() => setShowApplyModal(false)}>
                   취소
@@ -2833,9 +2882,7 @@ function App() {
               <button type="button" onClick={() => { setExportFile(null); setExportMessage('') }} aria-label="저장 미리보기 닫기">닫기</button>
             </div>
             {exportFile.type.startsWith('image/') ? <img src={exportUrl} alt="오늘 운동 루틴과 기록" /> : <video src={exportUrl} controls playsInline preload="metadata" />}
-            <p>아래 저장 버튼을 누른 뒤 공유 메뉴에서 ‘이미지 저장’ 또는 ‘비디오 저장’을 선택하세요.</p>
             <button type="button" className="media-export-share" onClick={() => void shareExportFile()}>사진 앱에 저장 / 공유</button>
-            <a href={exportUrl} download={exportFile.name} target="_blank" rel="noopener noreferrer">파일로 다운로드 / 열기</a>
             {exportMessage ? <p role="status">{exportMessage}</p> : null}
           </section>
         </div>

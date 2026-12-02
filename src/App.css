@@ -472,4 +472,29 @@ footer { display: flex; justify-content: space-between; border-top: 1px solid va
 .media-export-dialog button, .media-export-dialog a { min-height: 44px; padding: 10px 14px; border: 1px solid #6870ff; border-radius: 6px; color: #fff; background: #252735; text-align: center; }
 .media-export-dialog .media-export-share { background: #5661ff; }
 .media-export-dialog p { margin: 0; font-size: 14px; line-height: 1.6; }
+
+/* Give touch dragging its own 48px area, away from the DAY label. */
+.day-tabs button { padding-top: 58px; min-height: 108px; }
+.day-tabs button .day-drag-grip { display: flex; align-items: center; justify-content: center; top: 4px; right: 4px; width: 48px; height: 48px; border: 1px solid #55574f; border-radius: 8px; background: #252722; font-size: 28px; letter-spacing: 0; }
+.drag-handle { width: 48px; height: 48px; font-size: 24px; border: 1px solid #44463f; border-radius: 8px; background: #20221e; }
+.daily-recording { padding: 24px 0 60px; }
+.daily-recording-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 24px; }
+.daily-recording-header > div { flex: 1 0 100%; }
+.daily-recording-header .eyebrow { margin-bottom: 8px; }
+.daily-recording h2 { font-size: clamp(24px, 5vw, 36px); }
+.daily-recording button { min-height: 44px; padding: 10px 16px; border: 1px solid #55574f; border-radius: 6px; background: #252722; color: var(--ink); }
+.daily-recording button:disabled { opacity: .4; cursor: default; }
+.daily-empty { padding: 24px 0; color: var(--muted); line-height: 1.7; }
+.daily-date { padding: 24px 0; border-top: 1px solid var(--line); }
+.daily-date h3 { color: var(--coral); font-size: 20px; margin-bottom: 14px; }
+.daily-session + .daily-session { margin-top: 24px; }
+.daily-session-title { color: var(--muted); font-size: 13px; margin-bottom: 12px; }
+.daily-exercise { margin: 8px 0; font-size: 15px; line-height: 1.9; overflow-wrap: anywhere; user-select: text; }
+.daily-save-status { color: #bde85a; font-size: 13px; line-height: 1.6; padding: 8px 0; }
+@media (max-width: 600px) {
+  .day-tabs button { padding: 58px 6px 12px; min-height: 112px; }
+  .day-tabs button .day-drag-grip { top: 4px; right: 2px; width: 48px; height: 48px; font-size: 28px; }
+  .day-tabs strong { font-size: 11px; }
+  .day-tabs span { font-size: 11px; }
+}
 .exercise-autocomplete { min-width: 0; flex: 1; }
