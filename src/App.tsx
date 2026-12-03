@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
-import { recordingDate, recordingDateLabel, formatDailyExercise, upsertDailyRecording, assignExerciseSlots } from './dailyRecording'
+import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, upsertDailyRecording, assignExerciseSlots } from './dailyRecording'
 import type { DailyRecording } from './dailyRecording'
 
 type Exercise = { name: string; muscle: string; sets: number; weight?: number; note?: string }
 type WorkoutDay = { title: string; focus: string; exercises: Exercise[] }
 type RepRecords = Record<string, string[]>
 type SetWeightRecords = Record<string, string[]>
-type WeightUnit = 'kg' | 'lb' | '장'
+type WeightUnit = 'kg' | 'lb' | '칸' | '장'
 type ExerciseOverrides = Record<string, { sets: string; weight: string; unit?: WeightUnit }>
 type HistoryEntry = { id: string; name: string; date: string; week: string; day: string; sets: string | number; weight: string; setWeights?: string[]; unit?: WeightUnit; reps: string[]; completed?: boolean }
 type SavedRoutineExercise = { name: string; muscle: string; sets: string; weight: string; setWeights?: string[]; unit: WeightUnit }
@@ -59,7 +59,7 @@ const baseWorkoutDays: WorkoutDay[] = [
 
 const workoutDays: WorkoutDay[] = baseWorkoutDays.map((workoutDay) => {
   const exercises = [...workoutDay.exercises]
-  while (exercises.length < 10) {
+  while (exercises.length < 15) {
     exercises.push({ name: '', muscle: workoutDay.focus.split(' ')[0] || '자율', sets: 0, weight: undefined })
   }
   return { ...workoutDay, exercises }
@@ -293,6 +293,10 @@ function App() {
   const [history, setHistory] = useState<HistoryEntry[]>(() => readStorage('workout-history', []))
   const [dailyRecordings, setDailyRecordings] = useState<DailyRecording[]>(() => readStorage('workout-daily-recordings', []))
   const [dailyRecordMessage, setDailyRecordMessage] = useState('')
+  const [workoutDate, setWorkoutDate] = useState(() => recordingDate())
+  const [dailyEdit, setDailyEdit] = useState<{ id: string; date: string } | null>(null)
+  const [dailyManageMessage, setDailyManageMessage] = useState('')
+  const [deletedDaily, setDeletedDaily] = useState<{ record: DailyRecording; history: HistoryEntry[] } | null>(null)
   const [dailyCopyMessage, setDailyCopyMessage] = useState('')
   const [historyExercise, setHistoryExercise] = useState<string | null>(null)
 
@@ -302,6 +306,10 @@ function App() {
   const [showDayPicker, setShowDayPicker] = useState(true)
   const [applyToAllWeeks, setApplyToAllWeeks] = useState(() => readStorage('workout-apply-to-all-weeks', false))
   const [saveStatus, setSaveStatus] = useState<'saved' | 'error'>('saved')
+  const [lastSavedAt, setLastSavedAt] = useState<string>(() => {
+    const saved = readStorage<string>('workout-last-saved-at', '')
+    return typeof saved === 'string' && !Number.isNaN(Date.parse(saved)) ? saved : ''
+  })
   const [workoutVideoUrl, setWorkoutVideoUrl] = useState<string | null>(null)
   const [workoutVideoName, setWorkoutVideoName] = useState('')
   const [videoExporting, setVideoExporting] = useState(false)
@@ -391,7 +399,7 @@ function App() {
     return {
       sets: override?.sets ?? (exercise.sets ? exercise.sets.toString() : ''),
       weight: override?.weight ?? (exercise.weight?.toString() ?? ''),
-      unit: override?.unit ?? 'kg'
+      unit: override?.unit === '장' ? '칸' as WeightUnit : override?.unit ?? 'kg'
     }
   }
 
@@ -591,6 +599,9 @@ function App() {
   const persistAppData = (savedValues: Record<string, unknown>) => {
     try {
       Object.entries(savedValues).forEach(([key, value]) => localStorage.setItem(key, JSON.stringify(value)))
+      const savedAt = new Date().toISOString()
+      localStorage.setItem('workout-last-saved-at', JSON.stringify(savedAt))
+      setLastSavedAt(savedAt)
       setSaveStatus('saved')
       return true
     } catch {
@@ -728,7 +739,7 @@ function App() {
     if (sourceDayIndex === targetDayIndex) return
 
     const targetWeeks = applyToAllWeeks ? weeks : [selectedWeek]
-    const moves: Array<{ week: string; sourceKey: string; targetKey: string; sourceName: string; muscle: string; targetSlot: number; sets: string; weight: string; unit: string }> = []
+    const moves: Array<{ week: string; sourceKey: string; targetKey: string; sourceName: string; muscle: string; targetSlot: number; sets: string; weight: string; unit: WeightUnit }> = []
 
     for (const week of targetWeeks) {
       const sourceKey = keyFor(week, sourceDayIndex, sourceSlot)
@@ -778,7 +789,7 @@ function App() {
       nextNames[targetKey] = sourceName
       nextExerciseMuscles[sourceKey] = ''
       nextExerciseMuscles[targetKey] = muscle
-      nextOverrides[targetKey] = { sets, weight, unit: unit === 'lb' ? 'lb' : 'kg' }
+      nextOverrides[targetKey] = { sets, weight, unit }
       nextOverrides[sourceKey] = { sets: '', weight: '', unit: 'kg' }
       nextReps[targetKey] = Array.isArray(reps[sourceKey]) ? [...reps[sourceKey]] : recordsFor(week, sourceDayIndex, sourceSlot)
       nextReps[sourceKey] = emptyReps()
@@ -1128,7 +1139,7 @@ function App() {
     setImageExporting(true)
     setExportMessage('')
     try {
-    const now = new Date()
+    const now = isRecordingDate(workoutDate) ? new Date(`${workoutDate}T12:00:00+09:00`) : new Date()
     const daysOfWeek = ['일', '월', '화', '수', '목', '금', '토']
     const daysOfWeekEng = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
     const formattedDate = `${now.getFullYear()}년 ${now.getMonth() + 1}월 ${now.getDate()}일 (${daysOfWeek[now.getDay()]})`
@@ -1232,7 +1243,7 @@ function App() {
       const idx = day.exercises.indexOf(exercise)
       const name = displayName(exercise, idx) || '운동 종목'
       const settings = settingsFor(exercise, selectedWeek, selectedDay, idx)
-      const record = recordsFor(selectedWeek, selectedDay, idx).filter((r) => r.trim() !== '')
+      const record = recordsFor(selectedWeek, selectedDay, idx)
       const vol = volumeFor(exercise, selectedWeek, selectedDay, idx)
       const isDone = !!completed[currentKey(idx)]
 
@@ -1266,17 +1277,24 @@ function App() {
       // Name & details
       context.fillStyle = isDone ? '#ffffff' : '#e0e1dc'
       context.font = '800 20px "Malgun Gothic", sans-serif'
-      context.fillText(name, cardPadding + 60, currentY + 34)
+      context.fillText(name, cardPadding + 60, currentY + 34, 335)
 
       context.fillStyle = '#8a8b82'
       context.font = '600 13px "Malgun Gothic", sans-serif'
       context.fillText(`${muscleFor(exercise, selectedWeek, selectedDay, idx) || '일반'} · ${settings.sets || '-'}세트 @ ${settings.weight || '-'} ${settings.unit}`, cardPadding + 60, currentY + 56)
 
       // Reps
-      const repsText = record.length > 0 ? record.join(' / ') : '기록 없음'
-      context.fillStyle = '#ffffff'
-      context.font = '700 16px "Trebuchet MS", sans-serif'
-      context.fillText(repsText, cardPadding + 420, currentY + 44)
+      record.forEach((rep, setIndex) => {
+        const x = cardPadding + 445 + setIndex * 62
+        context.textAlign = 'center'
+        context.fillStyle = '#aeb0a6'
+        context.font = '700 14px "Trebuchet MS", sans-serif'
+        context.fillText(`S${setIndex + 1}`, x, currentY + 25)
+        context.fillStyle = '#ffffff'
+        context.font = '700 18px "Trebuchet MS", sans-serif'
+        context.fillText(rep.trim() || '—', x, currentY + 51, 54)
+      })
+      context.textAlign = 'left'
 
       // Volume
       context.fillStyle = '#e85f48'
@@ -1517,16 +1535,21 @@ function App() {
   const finishWorkout = () => {
     if (!configuredCount) return
     const now = new Date()
-    const date = recordingDate(now)
+    const date = workoutDate
+    if (!isRecordingDate(date)) {
+      setDailyRecordMessage('올바른 운동 날짜를 선택해주세요.')
+      return
+    }
     const orderedIndices = currentExerciseOrder.filter((index) => displayName(day.exercises[index], index).trim())
     const entry: DailyRecording = {
-      id: `${date}-${selectedWeek}-${selectedDay}`, date, week: selectedWeek,
+      id: crypto.randomUUID(), date, week: selectedWeek,
       day: day.title, focus: currentFocus, savedAt: now.toISOString(),
       exercises: orderedIndices.map((index) => ({
         name: displayName(day.exercises[index], index),
         unit: settingsFor(day.exercises[index], selectedWeek, selectedDay, index).unit,
         reps: recordsFor(selectedWeek, selectedDay, index),
         weights: setWeightsFor(selectedWeek, selectedDay, index),
+        memo: memos[currentKey(index)] ?? '',
       })),
     }
     const nextDaily = upsertDailyRecording(dailyRecordings, entry)
@@ -1551,6 +1574,51 @@ function App() {
     setHistory(nextHistory)
     setCompleted(nextCompleted)
     setDailyRecordMessage(`${recordingDateLabel(date)} · ${day.title} 기록 저장됨`)
+  }
+
+  const saveDailyChanges = (nextDaily: DailyRecording[], nextHistory: HistoryEntry[]) => {
+    if (!persistAppData({ ...getSavedValues(), 'workout-daily-recordings': nextDaily, 'workout-history': nextHistory })) {
+      setDailyManageMessage('변경 내용을 저장하지 못했습니다. 다시 시도해주세요.')
+      return false
+    }
+    setDailyRecordings(nextDaily)
+    setHistory(nextHistory)
+    return true
+  }
+
+  const saveDailyDate = () => {
+    if (!dailyEdit) return
+    try {
+      const nextDaily = changeDailyRecordingDate(dailyRecordings, dailyEdit.id, dailyEdit.date)
+      const nextHistory = history.map((item) => item.id.startsWith(`daily-${dailyEdit.id}-`)
+        ? { ...item, date: recordingDateLabel(dailyEdit.date) } : item)
+      if (!saveDailyChanges(nextDaily, nextHistory)) return
+      setDailyManageMessage(`${recordingDateLabel(dailyEdit.date)}로 날짜를 변경했습니다.`)
+      setDailyEdit(null)
+    } catch (error) {
+      setDailyManageMessage(error instanceof Error ? error.message : '날짜를 변경하지 못했습니다.')
+    }
+  }
+
+  const deleteDailyRecording = (record: DailyRecording) => {
+    const linkedHistory = history.filter((item) => item.id.startsWith(`daily-${record.id}-`))
+    if (!saveDailyChanges(dailyRecordings.filter((item) => item.id !== record.id),
+      history.filter((item) => !item.id.startsWith(`daily-${record.id}-`)))) return
+    setDeletedDaily({ record, history: linkedHistory })
+    if (dailyEdit?.id === record.id) setDailyEdit(null)
+    setDailyManageMessage(`${recordingDateLabel(record.date)} · ${record.week} ${record.day} 기록을 삭제했습니다.`)
+  }
+
+  const undoDeleteDailyRecording = () => {
+    if (!deletedDaily) return
+    const { record, history: removedHistory } = deletedDaily
+    if (dailyRecordings.some((item) => item.id === record.id)) {
+      setDailyManageMessage('이미 복구된 기록입니다.')
+      return
+    }
+    if (!saveDailyChanges(upsertDailyRecording(dailyRecordings, record), [...removedHistory, ...history])) return
+    setDeletedDaily(null)
+    setDailyManageMessage('삭제한 기록을 되돌렸습니다.')
   }
 
   const clearWorkoutCompletion = () => {
@@ -1642,8 +1710,8 @@ function App() {
   const handleAddExerciseToTemplate = (templateId: string) => {
     setTemplates((current) => current.map((tpl) => {
       if (tpl.id !== templateId) return tpl
-      if (tpl.exercises.length >= 10) {
-        alert('부위당 최대 10개 운동까지 등록 가능합니다.')
+      if (tpl.exercises.length >= 15) {
+        alert('부위당 최대 15개 운동까지 등록 가능합니다.')
         return tpl
       }
       const newEx: TemplateExercise = {
@@ -1809,7 +1877,7 @@ function App() {
   }
 
   const handleApplyTemplatesToDay = () => {
-    if (includedApplyExercises.length > 10) { alert('한 DAY에는 최대 10개 운동까지 설정할 수 있습니다.'); return }
+    if (includedApplyExercises.length > 15) { alert('한 DAY에는 최대 15개 운동까지 설정할 수 있습니다.'); return }
     const targetWeeks = applyToAllWeeks ? weeks : [selectedWeek]
     const nextNames = { ...names }, nextMuscles = { ...exerciseMuscles }, nextOverrides = { ...overrides }
     const nextReps = { ...reps }, nextWeights = { ...setWeights }, nextMemos = { ...memos }
@@ -1862,6 +1930,9 @@ function App() {
         <div className="topbar-actions">
           <span className={`save-status ${saveStatus}`} role="status">
             {saveStatus === 'saved' ? '저장됨' : '저장 오류'}
+            {lastSavedAt ? <time className="last-saved-time" dateTime={lastSavedAt} title="마지막 저장 성공 시각 (한국 시간)">
+              {new Date(lastSavedAt).toLocaleString('sv-SE', { timeZone: 'Asia/Seoul', hour12: false }).split(' ').map((part, index) => <span key={index}>{part}</span>)}
+            </time> : null}
           </span>
           <button type="button" className="save-data-button" onClick={saveAppData}>
             저장
@@ -1906,12 +1977,27 @@ function App() {
             <button onClick={() => setActiveView('workout')}>운동 기록으로</button>
           </div>
           {dailyCopyMessage ? <p role="status">{dailyCopyMessage}</p> : null}
+          {dailyManageMessage || deletedDaily ? <div className="daily-manage-status">
+            <p role="status">{dailyManageMessage}</p>
+            {deletedDaily ? <button onClick={undoDeleteDailyRecording}>최근 삭제 되돌리기</button> : null}
+          </div> : null}
           {!dailyRecordings.length ? <p className="daily-empty">운동 완료를 누르면 날짜별 운동 기록이 여기에 쌓입니다.</p> : dailyDates.map((date) => (
             <article className="daily-date" key={date}>
               <h3>{recordingDateLabel(date)}</h3>
               {dailyRecordings.filter((record) => record.date === date).map((record) => (
                 <div className="daily-session" key={record.id}>
-                  <p className="daily-session-title">{record.week} {record.day} · {record.focus}</p>
+                  <div className="daily-session-header">
+                    <p className="daily-session-title">{record.week} {record.day} · {record.focus}</p>
+                    <div className="daily-session-actions">
+                      <button aria-label={`${record.date} ${record.week} ${record.day} 날짜 수정`} onClick={() => { setDailyEdit({ id: record.id, date: record.date }); setDailyManageMessage('') }}>날짜 수정</button>
+                      <button className="daily-delete" aria-label={`${record.date} ${record.week} ${record.day} 기록 삭제`} onClick={() => deleteDailyRecording(record)}>삭제</button>
+                    </div>
+                  </div>
+                  {dailyEdit?.id === record.id ? <div className="daily-date-editor">
+                    <label>운동 날짜 수정<input type="date" value={dailyEdit.date} onChange={(event) => setDailyEdit({ id: record.id, date: event.target.value })} /></label>
+                    <button onClick={saveDailyDate} disabled={!isRecordingDate(dailyEdit.date)}>날짜 저장</button>
+                    <button onClick={() => setDailyEdit(null)}>취소</button>
+                  </div> : null}
                   {record.exercises.map((exercise, index) => <p className="daily-exercise" key={index}>{formatDailyExercise(exercise, index)}</p>)}
                 </div>
               ))}
@@ -1973,10 +2059,10 @@ function App() {
                 <div className="template-card-actions">
                   <button
                     className="add-ex-btn"
-                    disabled={activeTemplate.exercises.length >= 10}
+                    disabled={activeTemplate.exercises.length >= 15}
                     onClick={() => handleAddExerciseToTemplate(activeTemplate.id)}
                   >
-                    + 운동 추가 ({activeTemplate.exercises.length}/10)
+                    + 운동 추가 ({activeTemplate.exercises.length}/15)
                   </button>
                   <button
                     className="delete-tpl-btn"
@@ -2124,7 +2210,7 @@ function App() {
               <div className="template-guide-box">
                 <p>💡 <strong>템플릿 사용 안내</strong></p>
                 <ul>
-                  <li>부위당 최대 10개 운동까지 등록할 수 있습니다.</li>
+                  <li>부위당 최대 15개 운동까지 등록할 수 있습니다.</li>
                   <li>운동명 왼쪽에 1RM(kg)을 입력하면 W1 시작 중량을 약 75%(8회 + 2 RIR 기준)로 계산합니다. 선택 운동 적용 시 반영됩니다.</li>
                   <li>여기서 편집한 템플릿은 원본으로 안전하게 보존됩니다.</li>
                   <li>Day에서 템플릿을 불러오더라도, Day의 개별 수정이 원본 템플릿을 변경하지 않습니다.</li>
@@ -2467,23 +2553,18 @@ function App() {
                             placeholder="-"
                             onChange={(event) => updateSetting(exercise, index, 'weight', event.target.value)}
                           />
-                          <button
-                            type="button"
-                            className="unit-toggle-btn"
-                            title="단위 순환 (kg / lb / 장)"
-                            onClick={() => {
-                              const units: WeightUnit[] = ['kg', 'lb', '장']
-                              updateSetting(exercise, index, 'unit', units[(units.indexOf(settings.unit) + 1) % units.length])
-                            }}
-                          >
-                            {settings.unit}
-                          </button>
+                          <span className="weight-unit-label">{settings.unit}</span>
                         </div>
                       </label>
 
                       <div className="reps-input">
                         <div className="reps-header-line">
                           <small>중량 / Reps Record</small>
+                          <button type="button" className="unit-toggle-btn" aria-label={`${name || '운동'} 무게 단위 변경 (현재 ${settings.unit})`} title="눌러서 kg / lb / 칸 선택"
+                            onClick={() => {
+                              const units: WeightUnit[] = ['kg', 'lb', '칸']
+                              updateSetting(exercise, index, 'unit', units[(units.indexOf(settings.unit) + 1) % units.length])
+                            }}>{settings.unit} ↻</button>
                         </div>
                         <div className="set-record-grid">
                           {record.map((value, setIndex) => (
@@ -2558,6 +2639,11 @@ function App() {
             </div>
 
             <aside className="summary-panel">
+              <div className="workout-date-picker">
+                <label>운동 날짜<input type="date" value={workoutDate} onChange={(event) => { setWorkoutDate(event.target.value); setDailyRecordMessage('') }} /></label>
+                <button type="button" onClick={() => { setWorkoutDate(recordingDate()); setDailyRecordMessage('') }}>오늘</button>
+                <p>{isRecordingDate(workoutDate) ? `${recordingDateLabel(workoutDate)} 기록으로 저장됩니다.` : '운동한 날짜를 선택해주세요.'}</p>
+              </div>
               <button className="finish-button" disabled={!configuredCount} onClick={finishWorkout}>
                 운동 완료 · 기록 저장 <span>→</span>
               </button>
@@ -2725,7 +2811,7 @@ function App() {
             <div className="apply-modal-body">
               <p className="apply-desc">
                 <strong>{selectedWeek} / {day.title}</strong>에 저장된 운동이 체크되어 있습니다.<br />
-                선택을 변경하고 저장하면 이 DAY의 운동 목록에 반영됩니다. 최대 10개까지 설정할 수 있습니다.
+                선택을 변경하고 저장하면 이 DAY의 운동 목록에 반영됩니다. 최대 15개까지 설정할 수 있습니다.
               </p>
 
               <div className="template-checkbox-grid">

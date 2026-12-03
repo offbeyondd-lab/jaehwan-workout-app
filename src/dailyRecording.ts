@@ -3,6 +3,7 @@ export type DailyExercise = {
   unit: string
   reps: string[]
   weights: string[]
+  memo?: string
 }
 
 export type DailyRecording = {
@@ -29,13 +30,27 @@ export const recordingDateLabel = (date: string) => {
   return `${date} (${weekday})`
 }
 
+export const isRecordingDate = (date: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < '0001-01-01') return false
+  const parsed = new Date(`${date}T00:00:00Z`)
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date
+}
+
+export const changeDailyRecordingDate = (records: DailyRecording[], id: string, date: string) => {
+  if (!isRecordingDate(date)) throw new Error('올바른 운동 날짜를 선택해주세요.')
+  const record = records.find((item) => item.id === id)
+  if (!record) throw new Error('날짜를 변경할 기록을 찾지 못했습니다.')
+  return upsertDailyRecording(records, { ...record, date })
+}
+
 export const formatDailyExercise = (exercise: DailyExercise, index: number) => {
   const sets = exercise.reps.flatMap((rep, setIndex) => {
     if (!rep.trim()) return []
     const weight = exercise.weights[setIndex]?.trim()
     return [`${weight ? `${weight}${exercise.unit}` : '중량 미입력'} x ${rep.trim()}`]
   })
-  return `${index + 1}. ${exercise.name} ${sets.length ? sets.join(', ') : '세트 기록 없음'} (${sets.length} set)`
+  const memo = exercise.memo?.trim()
+  return `${index + 1}. ${exercise.name} ${sets.length ? sets.join(', ') : '세트 기록 없음'} (${sets.length} set)${memo ? `\n   Memo: ${memo}` : ''}`
 }
 
 export const upsertDailyRecording = (records: DailyRecording[], entry: DailyRecording) =>

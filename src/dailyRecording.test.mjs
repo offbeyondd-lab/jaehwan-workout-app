@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { recordingDate, recordingDateLabel, formatDailyExercise, upsertDailyRecording, assignExerciseSlots } from './dailyRecording.ts'
+import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, upsertDailyRecording, assignExerciseSlots } from './dailyRecording.ts'
 
 test('Korean calendar date handles UTC day boundary', () => {
   assert.equal(recordingDate(new Date('2026-12-01T15:01:00Z')), '2026-12-02')
@@ -33,4 +33,48 @@ test('template selection reserves existing slots before adding or reordering', (
   assert.deepEqual(assignExerciseSlots(['컬','컬','',''],['컬','컬'],[1,0]),[1,0])
   assert.deepEqual(assignExerciseSlots(['벤치','스쿼트'],[]),[])
   assert.throws(()=>assignExerciseSlots(['벤치'],['벤치','스쿼트']))
+})
+
+test('recording dates reject invalid dates and accept real leap days', () => {
+  for (const date of ['', '2026-2-02', '2026-02-29', '2026-04-31', '2026-13-01', '0000-01-01']) assert.equal(isRecordingDate(date), false)
+  for (const date of ['2024-02-29', '2026-12-01', '2027-01-01']) assert.equal(isRecordingDate(date), true)
+})
+
+test('backdated entries and date corrections sort chronologically without replacing another session', () => {
+  const base={id:'legacy-date-W1-0',date:'2026-12-03',week:'W1',day:'Day 1',focus:'가슴',savedAt:'2026-12-03T12:00:00Z',exercises:[{name:'벤치프레스',unit:'kg',weights:['100'],reps:['12']}]}
+  const records=upsertDailyRecording([base],{...base,id:'past',date:'2026-12-01'})
+  assert.deepEqual(records.map(r=>r.date),['2026-12-03','2026-12-01'])
+  const moved=changeDailyRecordingDate(records,base.id,'2026-11-30')
+  assert.deepEqual(moved.map(r=>r.date),['2026-12-01','2026-11-30'])
+  assert.equal(moved[1].id,base.id)
+  assert.deepEqual(moved[1].exercises,base.exercises)
+  assert.equal(records[0].date,'2026-12-03')
+  assert.equal(changeDailyRecordingDate(records,base.id,'2026-12-01').length,2)
+  assert.throws(()=>changeDailyRecordingDate(records,base.id,'2026-02-30'),/올바른/)
+  assert.equal(moved.find(r=>r.date==='2026-11-30').id,base.id)
+  assert.equal(moved.find(r=>r.date==='2026-12-03'),undefined)
+  const originalDate=upsertDailyRecording(moved,{...base,id:'new-unique-id'})
+  assert.equal(originalDate.length,3)
+  assert.equal(originalDate.find(r=>r.date==='2026-11-30').id,base.id)
+})
+
+test('every completion can accumulate and preserve its own memo snapshot', () => {
+  const base={id:'first',date:'2026-12-03',week:'W1',day:'Day 1',focus:'가슴',savedAt:'2026-12-03T01:00:00Z',exercises:[{name:'벤치',unit:'kg',weights:['100'],reps:['12'],memo:'첫 운동 메모'}]}
+  const first=upsertDailyRecording([],base)
+  base.exercises[0].memo='두 번째 운동 메모'
+  const next=upsertDailyRecording(first,{...base,id:'second',savedAt:'2026-12-03T02:00:00Z'})
+  assert.equal(next.length,2)
+  assert.equal(next[0].exercises[0].memo,'두 번째 운동 메모')
+  assert.equal(next[1].exercises[0].memo,'첫 운동 메모')
+  assert.match(formatDailyExercise(next[1].exercises[0],0),/Memo: 첫 운동 메모/)
+  const removed=next.filter(r=>r.id!=='second')
+  assert.equal(removed[0].id,'first')
+  assert.equal(upsertDailyRecording(removed,next[0]).length,2)
+})
+
+test('fifteen slots retain old indices and accept the added five exercises', () => {
+  const old=Array.from({length:15},(_,i)=>i<10?`old-${i}`:'')
+  const selection=Array.from({length:15},(_,i)=>i<10?`old-${i}`:`new-${i}`)
+  assert.deepEqual(assignExerciseSlots(old,selection),Array.from({length:15},(_,i)=>i))
+  assert.throws(()=>assignExerciseSlots(old,[...selection,'extra']))
 })
