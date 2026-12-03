@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import './App.css'
 import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, upsertDailyRecording, assignExerciseSlots } from './dailyRecording'
 import type { DailyRecording } from './dailyRecording'
@@ -293,6 +293,7 @@ function App() {
   const [history, setHistory] = useState<HistoryEntry[]>(() => readStorage('workout-history', []))
   const [dailyRecordings, setDailyRecordings] = useState<DailyRecording[]>(() => readStorage('workout-daily-recordings', []))
   const [dailyRecordMessage, setDailyRecordMessage] = useState('')
+  const [hasSavedWorkout, setHasSavedWorkout] = useState(false)
   const [workoutDate, setWorkoutDate] = useState(() => recordingDate())
   const [dailyEdit, setDailyEdit] = useState<{ id: string; date: string } | null>(null)
   const [dailyManageMessage, setDailyManageMessage] = useState('')
@@ -310,15 +311,6 @@ function App() {
     const saved = readStorage<string>('workout-last-saved-at', '')
     return typeof saved === 'string' && !Number.isNaN(Date.parse(saved)) ? saved : ''
   })
-  const [workoutVideoUrl, setWorkoutVideoUrl] = useState<string | null>(null)
-  const [workoutVideoName, setWorkoutVideoName] = useState('')
-  const [videoExporting, setVideoExporting] = useState(false)
-  const [videoExportMessage, setVideoExportMessage] = useState('')
-  const workoutVideoRef = useRef<HTMLVideoElement>(null)
-  const videoRecorderRef = useRef<MediaRecorder | null>(null)
-  const videoExportCancelledRef = useRef(false)
-  const videoCleanupRef = useRef<(() => void) | null>(null)
-  const videoAudioRef = useRef<{ context: AudioContext; source: MediaElementAudioSourceNode; destination: MediaStreamAudioDestinationNode; element: HTMLVideoElement } | null>(null)
   const [exportFile, setExportFile] = useState<File | null>(null)
   const [exportUrl, setExportUrl] = useState('')
   const [exportMessage, setExportMessage] = useState('')
@@ -331,15 +323,6 @@ function App() {
     // Keep the URL alive for Safari's preview/download hand-off.
     return () => { window.setTimeout(() => URL.revokeObjectURL(url), 60000) }
   }, [exportFile])
-
-  useEffect(() => () => {
-    videoExportCancelledRef.current = true
-    const recorder = videoRecorderRef.current
-    if (recorder && recorder.state !== 'inactive') recorder.stop()
-    videoCleanupRef.current?.()
-    const audio = videoAudioRef.current
-    if (audio) void audio.context.close()
-  }, [])
 
   const shareExportFile = async () => {
     if (!exportFile) return
@@ -1328,210 +1311,6 @@ function App() {
     } finally { setImageExporting(false) }
   }
 
-  useEffect(() => () => {
-    if (workoutVideoUrl) URL.revokeObjectURL(workoutVideoUrl)
-  }, [workoutVideoUrl])
-
-  const handleWorkoutVideoChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0]
-    if (!file) return
-    setWorkoutVideoUrl(URL.createObjectURL(file))
-    setWorkoutVideoName(file.name)
-    setVideoExportMessage('')
-  }
-
-  const drawWorkoutReportOverlay = (context: CanvasRenderingContext2D, width: number, height: number) => {
-    const scale = Math.max(0.65, Math.min(1.4, width / 1080))
-    const padding = 22 * scale
-    const rowHeight = 34 * scale
-    const slots = currentExerciseOrder.filter((index) => displayName(day.exercises[index], index).trim() !== '')
-    const rows = slots.slice(0, 6)
-    const panelWidth = Math.min(width * 0.9, 650 * scale)
-    const panelHeight = padding * 2 + 74 * scale + rows.length * rowHeight
-    const x = width * 0.045
-    const y = height * 0.055
-
-    context.save()
-    context.fillStyle = 'rgba(9, 10, 8, 0.84)'
-    context.beginPath()
-    context.roundRect(x, y, panelWidth, panelHeight, 14 * scale)
-    context.fill()
-    context.strokeStyle = 'rgba(255, 255, 255, 0.2)'
-    context.lineWidth = Math.max(1, scale)
-    context.stroke()
-
-    context.fillStyle = '#bde85a'
-    context.font = `700 ${12 * scale}px "Trebuchet MS", sans-serif`
-    context.fillText('LJH TRAINING LOG', x + padding, y + padding + 12 * scale)
-
-    context.fillStyle = '#ffffff'
-    context.font = `800 ${22 * scale}px "Malgun Gothic", sans-serif`
-    context.fillText(`${selectedWeek} ${day.title} · ${currentFocus}`, x + padding, y + padding + 42 * scale, panelWidth - padding * 2)
-
-    const volume = slots.reduce((total, index) => total + volumeFor(day.exercises[index], selectedWeek, selectedDay, index), 0)
-    context.fillStyle = '#f4cf58'
-    context.font = `700 ${13 * scale}px "Malgun Gothic", sans-serif`
-    context.fillText(`${completedCount}/${configuredCount} 운동 완료   ·   볼륨 ${volume.toLocaleString()}kg`, x + padding, y + padding + 64 * scale)
-
-    rows.forEach((index, rowIndex) => {
-      const exercise = day.exercises[index]
-      const rowY = y + padding + 88 * scale + rowIndex * rowHeight
-      const settings = settingsFor(exercise, selectedWeek, selectedDay, index)
-      const reps = recordsFor(selectedWeek, selectedDay, index).filter((rep) => rep.trim() !== '').join('/')
-      const details = reps ? `${settings.weight || '-'}${settings.unit} · ${reps}회` : `${settings.sets || '-'}세트 · 기록 없음`
-
-      context.fillStyle = completed[currentKey(index)] ? '#bde85a' : 'rgba(255, 255, 255, 0.1)'
-      context.beginPath()
-      context.roundRect(x + padding, rowY - 15 * scale, 5 * scale, 20 * scale, 3 * scale)
-      context.fill()
-      context.fillStyle = '#ffffff'
-      context.font = `700 ${14 * scale}px "Malgun Gothic", sans-serif`
-      context.fillText(displayName(exercise, index), x + padding + 14 * scale, rowY, panelWidth * 0.53)
-      context.fillStyle = '#d1d3cb'
-      context.font = `500 ${12 * scale}px "Malgun Gothic", sans-serif`
-      context.textAlign = 'right'
-      context.fillText(details, x + panelWidth - padding, rowY, panelWidth * 0.34)
-      context.textAlign = 'left'
-    })
-
-    if (slots.length > rows.length) {
-      context.fillStyle = '#d1d3cb'
-      context.font = `500 ${11 * scale}px "Malgun Gothic", sans-serif`
-      context.fillText(`외 ${slots.length - rows.length}개 운동`, x + padding, y + panelHeight - padding / 2)
-    }
-    context.restore()
-  }
-
-  const saveWorkoutVideo = async () => {
-    const video = workoutVideoRef.current
-    if (!video || !workoutVideoUrl || videoExporting) return
-    if (typeof MediaRecorder === 'undefined' || typeof HTMLCanvasElement.prototype.captureStream !== 'function') {
-      setVideoExportMessage('이 브라우저에서는 영상 합성을 지원하지 않습니다. 최신 iOS의 Safari에서 열어주세요.')
-      return
-    }
-    if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth || !video.videoHeight) {
-      setVideoExportMessage('영상 로딩이 끝난 후 다시 눌러주세요. 재생되지 않는 영상은 다른 파일로 선택해주세요.')
-      return
-    }
-
-    setVideoExporting(true)
-    setExportMessage('')
-    videoExportCancelledRef.current = false
-    setVideoExportMessage('영상을 합치는 중입니다. 영상 길이만큼 시간이 걸리니 이 화면을 열어두세요.')
-    let outputStream: MediaStream | null = null
-    let animationFrame = 0
-    let recorder: MediaRecorder | null = null
-    let failure = ''
-    let silent = false
-    let cleaned = false
-    const onEnded = () => { if (recorder?.state === 'recording') recorder.stop() }
-    const onPlaybackError = () => {
-      failure = '영상 재생 중 오류가 발생했습니다. 다른 영상으로 다시 시도해주세요.'
-      if (recorder && recorder.state !== 'inactive') recorder.stop()
-    }
-    const cleanup = () => {
-      if (cleaned) return
-      cleaned = true
-      cancelAnimationFrame(animationFrame)
-      video.removeEventListener('ended', onEnded)
-      video.removeEventListener('error', onPlaybackError)
-      video.pause()
-      outputStream?.getTracks().forEach((track) => track.stop())
-      videoRecorderRef.current = null
-      videoCleanupRef.current = null
-    }
-    videoCleanupRef.current = cleanup
-
-    try {
-      // Web Audio works on Safari, unlike HTMLMediaElement.captureStream().
-      // Create/resume it within this tap and reuse the source for repeated exports.
-      let audioResume: Promise<void> = Promise.resolve()
-      try {
-        if (!videoAudioRef.current || videoAudioRef.current.element !== video) {
-          const previous = videoAudioRef.current
-          if (previous) void previous.context.close()
-          const context = new AudioContext()
-          try {
-            const source = context.createMediaElementSource(video)
-            const destination = context.createMediaStreamDestination()
-            source.connect(destination)
-            source.connect(context.destination)
-            videoAudioRef.current = { context, source, destination, element: video }
-          } catch (error) { void context.close(); throw error }
-        }
-        audioResume = videoAudioRef.current.context.resume().catch(() => { silent = true })
-      } catch { silent = true }
-
-      const scale = Math.min(1, 1920 / video.videoWidth, 1920 / video.videoHeight)
-      const canvas = document.createElement('canvas')
-      canvas.width = Math.max(2, Math.round(video.videoWidth * scale / 2) * 2)
-      canvas.height = Math.max(2, Math.round(video.videoHeight * scale / 2) * 2)
-      const context = canvas.getContext('2d')
-      if (!context) throw new Error('영상 합성 화면을 만들 수 없습니다.')
-      context.drawImage(video, 0, 0, canvas.width, canvas.height)
-      drawWorkoutReportOverlay(context, canvas.width, canvas.height)
-      outputStream = canvas.captureStream(30)
-      if (!silent && videoAudioRef.current) {
-        videoAudioRef.current.destination.stream.getAudioTracks().forEach((track) => outputStream!.addTrack(track.clone()))
-      }
-      const mimeType = ['video/mp4', 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/webm;codecs=vp8,opus', 'video/webm']
-        .find((type) => MediaRecorder.isTypeSupported(type))
-      recorder = mimeType ? new MediaRecorder(outputStream, { mimeType }) : new MediaRecorder(outputStream)
-      const activeRecorder = recorder
-      videoRecorderRef.current = recorder
-      const chunks: BlobPart[] = []
-      const filename = `${workoutVideoName.replace(/\.[^.]+$/, '')}-${selectedWeek}-${day.title}-운동기록`
-      recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data) }
-      recorder.onerror = () => {
-        failure = '영상 합성 중 오류가 발생했습니다. 다시 시도해주세요.'
-        if (activeRecorder.state !== 'inactive') activeRecorder.stop()
-      }
-      recorder.onstop = () => {
-        cleanup()
-        setVideoExporting(false)
-        if (videoExportCancelledRef.current || failure) {
-          setVideoExportMessage(failure || '영상 합성을 취소했습니다.')
-          return
-        }
-        const outputType = (activeRecorder.mimeType || mimeType || 'video/webm').split(';')[0]
-        const blob = new Blob(chunks, { type: outputType })
-        if (!blob.size) { setVideoExportMessage('저장할 영상 데이터가 없습니다. 다시 시도해주세요.'); return }
-        const extension = outputType.includes('mp4') ? 'mp4' : 'webm'
-        setExportFile(new File([blob], `${filename}.${extension}`, { type: outputType }))
-        setVideoExportMessage(silent ? '무음 영상이 준비됐습니다. 미리보기에서 저장해주세요.' : '합성 영상이 준비됐습니다. 미리보기에서 저장해주세요.')
-      }
-      video.addEventListener('ended', onEnded)
-      video.addEventListener('error', onPlaybackError)
-      video.pause()
-      video.currentTime = 0
-      // Start playback during the tap; don't wait for encoding before requesting it.
-      const playing = video.play()
-      await Promise.all([playing, audioResume])
-      if (videoExportCancelledRef.current) { cleanup(); setVideoExporting(false); return }
-      recorder.start(250)
-      const drawFrame = () => {
-        if (activeRecorder.state !== 'recording') return
-        try {
-          if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
-            context.drawImage(video, 0, 0, canvas.width, canvas.height)
-            drawWorkoutReportOverlay(context, canvas.width, canvas.height)
-          }
-          animationFrame = requestAnimationFrame(drawFrame)
-        } catch {
-          failure = '영상 프레임을 합치지 못했습니다. 다른 영상으로 다시 시도해주세요.'
-          activeRecorder.stop()
-        }
-      }
-      drawFrame()
-    } catch (error) {
-      failure = error instanceof Error ? error.message : '영상 저장에 실패했습니다.'
-      if (recorder && recorder.state !== 'inactive') recorder.stop()
-      cleanup()
-      setVideoExporting(false)
-      setVideoExportMessage(failure)
-    }
-  }
-
   const finishWorkout = () => {
     if (!configuredCount) return
     const now = new Date()
@@ -1573,6 +1352,7 @@ function App() {
     setDailyRecordings(nextDaily)
     setHistory(nextHistory)
     setCompleted(nextCompleted)
+    setHasSavedWorkout(true)
     setDailyRecordMessage(`${recordingDateLabel(date)} · ${day.title} 기록 저장됨`)
   }
 
@@ -2647,61 +2427,20 @@ function App() {
               <button className="finish-button" disabled={!configuredCount} onClick={finishWorkout}>
                 운동 완료 · 기록 저장 <span>→</span>
               </button>
-              {dailyRecordMessage ? <p className="daily-save-status" role="status">{dailyRecordMessage}</p> : null}
+              {dailyRecordMessage || hasSavedWorkout ? <div className="workout-save-result">
+                {dailyRecordMessage ? <p className="daily-save-status" role="status">{dailyRecordMessage}</p> : null}
+                {hasSavedWorkout ? <button type="button" className="open-daily-recording" onClick={() => { setActiveView('daily'); window.scrollTo({ top: 0, behavior: 'smooth' }) }}>Daily Recording에서 보기 →</button> : null}
+              </div> : null}
               {isAllCompleted ? <button className="clear-unused-btn" onClick={clearWorkoutCompletion}>운동 완료 표시 해제</button> : null}
               {emptyExerciseIndices.length > 0 && visibleEmptySlotCount > 0 && (
                 <button className="clear-unused-btn" onClick={clearUnusedExercises}>
                   🗑️ 미사용 운동 제거 <span>({emptyExerciseIndices.length}개)</span>
                 </button>
               )}
-              <button className="save-insta-btn" disabled={imageExporting || videoExporting} onClick={() => void saveInstagramImage()}>
+              <button className="save-insta-btn" disabled={imageExporting} onClick={() => void saveInstagramImage()}>
                 {imageExporting ? '이미지 준비 중…' : '📸 이미지 저장하기'} <span>↓</span>
               </button>
               {!exportFile && exportMessage ? <p role="status">{exportMessage}</p> : null}
-              <section className="workout-video-tool">
-                <h3>운동 영상 + 오늘 기록</h3>
-                <label className="video-file-button">
-                  {workoutVideoName ? '다른 영상 선택' : '내 영상 선택'}
-                  <input type="file" accept="video/*" disabled={videoExporting} onChange={handleWorkoutVideoChange} />
-                </label>
-                {workoutVideoUrl ? (
-                  <div className="workout-video-preview">
-                    <video ref={workoutVideoRef} src={workoutVideoUrl} controls={!videoExporting} playsInline preload="auto" />
-                    <div className="video-report-overlay">
-                      <strong>{selectedWeek} {day.title} · {currentFocus}</strong>
-                      <span>{completedCount}/{configuredCount} 운동 완료 · 볼륨 {configuredIndices.reduce((total, index) => total + volumeFor(day.exercises[index], selectedWeek, selectedDay, index), 0).toLocaleString()}kg</span>
-                      {currentExerciseOrder.filter((index) => displayName(day.exercises[index], index).trim() !== '').slice(0, 4).map((index) => (
-                        <span key={index}>
-                          {displayName(day.exercises[index], index)} · {recordsFor(selectedWeek, selectedDay, index).filter(Boolean).join('/') || '기록 없음'}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-                <button
-                  type="button"
-                  className="export-video-button"
-                  disabled={!workoutVideoUrl}
-                  onClick={() => {
-                    if (videoExporting) {
-                      videoExportCancelledRef.current = true
-                      const recorder = videoRecorderRef.current
-                      if (recorder && recorder.state !== 'inactive') recorder.stop()
-                      else {
-                        videoExportCancelledRef.current = true
-                        workoutVideoRef.current?.pause()
-                        setVideoExporting(false)
-                        setVideoExportMessage('영상 저장이 취소되었습니다.')
-                      }
-                    }
-                    else void saveWorkoutVideo()
-                  }}
-                >
-                  {videoExporting ? '영상 합성 취소' : '기록을 영상에 넣어 저장'}
-                </button>
-                {videoExportMessage ? <p className="video-export-message" role="status">{videoExportMessage}</p> : null}
-                <p className="video-export-note">합성이 끝나면 미리보기에서 저장 버튼을 눌러주세요. 아이폰은 공유 메뉴의 ‘비디오 저장’을 이용하세요. MP4를 지원하지 않는 기기는 WebM 파일로 다운로드됩니다.</p>
-              </section>
             </aside>
           </section>
         </>
@@ -2964,10 +2703,10 @@ function App() {
         <div className="media-export-backdrop">
           <section className="media-export-dialog" role="dialog" aria-modal="true" aria-labelledby="media-export-title">
             <div className="media-export-header">
-              <h2 id="media-export-title">{exportFile.type.startsWith('image/') ? '오늘 운동 이미지' : '오늘 운동 합성 영상'}</h2>
+              <h2 id="media-export-title">오늘 운동 이미지</h2>
               <button type="button" onClick={() => { setExportFile(null); setExportMessage('') }} aria-label="저장 미리보기 닫기">닫기</button>
             </div>
-            {exportFile.type.startsWith('image/') ? <img src={exportUrl} alt="오늘 운동 루틴과 기록" /> : <video src={exportUrl} controls playsInline preload="metadata" />}
+            <img src={exportUrl} alt="오늘 운동 루틴과 기록" />
             <button type="button" className="media-export-share" onClick={() => void shareExportFile()}>사진 앱에 저장 / 공유</button>
             {exportMessage ? <p role="status">{exportMessage}</p> : null}
           </section>
