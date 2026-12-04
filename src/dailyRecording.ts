@@ -78,3 +78,16 @@ export const assignExerciseSlots = (
     return available
   })
 }
+
+// A saved memo (including an intentionally empty one) belongs to that session.
+// Older daily history rows can recover it from the matching journal snapshot.
+export const historyMemoFor = (
+  entry: { id: string; name: string; memo?: string }, records: DailyRecording[], currentMemo?: string,
+) => {
+  if (entry.memo !== undefined) return entry.memo
+  if (entry.id.startsWith('daily-')) {
+    const record = records.find((record) => entry.id.startsWith(`daily-${record.id}-`))
+    return record?.exercises.find((exercise) => exercise.name.trim().toLowerCase() === entry.name.trim().toLowerCase())?.memo
+  }
+  return currentMemo
+}

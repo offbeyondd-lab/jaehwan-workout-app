@@ -518,3 +518,16 @@ footer { display: flex; justify-content: space-between; border-top: 1px solid va
 .workout-save-result { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .workout-save-result .daily-save-status { flex: 1 1 220px; }
 .open-daily-recording { min-height: 44px; padding: 12px 16px; border: 1px solid #6870ff; border-radius: 6px; background: #252735; color: #e2e4ff; font-size: 14px; font-weight: 700; }
+
+.history-memo { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.history-memo > strong { font-size: 13px; color: var(--muted); }
+.history-memo p { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); line-height: 1.6; }
+
+.journal-backup-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0 20px; }
+.journal-backup-actions button, .journal-backup-actions label, .journal-import-preview button { min-height: 44px; padding: 10px 14px; border: 1px solid var(--line); background: #22251f; color: var(--ink); border-radius: 6px; font-size: 14px; }
+.journal-backup-actions label { position: relative; display: inline-flex; align-items: center; cursor: pointer; }
+.journal-backup-actions input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.journal-import-preview { border: 1px solid #6870ff; padding: 16px; margin: 20px 0; }
+.journal-import-preview > div { max-height: 45vh; overflow-y: auto; }
+.journal-import-preview section { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.journal-import-preview button { margin: 12px 8px 0 0; }

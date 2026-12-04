@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, upsertDailyRecording, assignExerciseSlots } from './dailyRecording.ts'
+import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, upsertDailyRecording, assignExerciseSlots, historyMemoFor } from './dailyRecording.ts'
 
 test('Korean calendar date handles UTC day boundary', () => {
   assert.equal(recordingDate(new Date('2026-12-01T15:01:00Z')), '2026-12-02')
@@ -77,4 +77,12 @@ test('fifteen slots retain old indices and accept the added five exercises', () 
   const selection=Array.from({length:15},(_,i)=>i<10?`old-${i}`:`new-${i}`)
   assert.deepEqual(assignExerciseSlots(old,selection),Array.from({length:15},(_,i)=>i))
   assert.throws(()=>assignExerciseSlots(old,[...selection,'extra']))
+})
+
+test('history memos preserve saved sessions and recover older journal snapshots', () => {
+  const records = [{id:'session-1', exercises:[{name:'벤치프레스',memo:'첫날 메모'}]}]
+  assert.equal(historyMemoFor({id:'daily-session-1-0',name:'벤치프레스'},records,'현재 메모'),'첫날 메모')
+  assert.equal(historyMemoFor({id:'daily-session-1-0',name:'벤치프레스',memo:''},records,'현재 메모'),'')
+  assert.equal(historyMemoFor({id:'daily-missing-0',name:'벤치프레스'},records,'현재 메모'),undefined)
+  assert.equal(historyMemoFor({id:'W1-0-0',name:'벤치프레스'},records,'현재 메모'),'현재 메모')
 })

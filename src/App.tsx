@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import './App.css'
-import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, upsertDailyRecording, assignExerciseSlots } from './dailyRecording'
+import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, upsertDailyRecording, assignExerciseSlots, historyMemoFor } from './dailyRecording'
 import type { DailyRecording } from './dailyRecording'
+import { readJournal, writeJournal, journalBackups, parseJournalFile, mergeJournal } from './journalStorage'
 
 type Exercise = { name: string; muscle: string; sets: number; weight?: number; note?: string }
 type WorkoutDay = { title: string; focus: string; exercises: Exercise[] }
@@ -9,7 +10,7 @@ type RepRecords = Record<string, string[]>
 type SetWeightRecords = Record<string, string[]>
 type WeightUnit = 'kg' | 'lb' | '칸' | '장'
 type ExerciseOverrides = Record<string, { sets: string; weight: string; unit?: WeightUnit }>
-type HistoryEntry = { id: string; name: string; date: string; week: string; day: string; sets: string | number; weight: string; setWeights?: string[]; unit?: WeightUnit; reps: string[]; completed?: boolean }
+type HistoryEntry = { id: string; name: string; date: string; week: string; day: string; sets: string | number; weight: string; setWeights?: string[]; unit?: WeightUnit; reps: string[]; completed?: boolean; memo?: string }
 type SavedRoutineExercise = { name: string; muscle: string; sets: string; weight: string; setWeights?: string[]; unit: WeightUnit }
 type SavedRoutine = {
   id: string
@@ -291,12 +292,16 @@ function App() {
   const [hiddenMemoFields, setHiddenMemoFields] = useState<Record<string, boolean>>(() => readStorage('workout-hidden-memos', {}))
   const [completed, setCompleted] = useState<Record<string, boolean>>(() => readStorage('workout-completed', {}))
   const [history, setHistory] = useState<HistoryEntry[]>(() => readStorage('workout-history', []))
-  const [dailyRecordings, setDailyRecordings] = useState<DailyRecording[]>(() => readStorage('workout-daily-recordings', []))
+  const [journalLoad] = useState(() => readJournal(localStorage))
+  const journalRaw = useRef(journalLoad.raw)
+  const saveError = useRef('')
+  const [dailyRecordings, setDailyRecordings] = useState<DailyRecording[]>(journalLoad.records)
+  const [journalImport, setJournalImport] = useState<DailyRecording[] | null>(null)
   const [dailyRecordMessage, setDailyRecordMessage] = useState('')
   const [hasSavedWorkout, setHasSavedWorkout] = useState(false)
   const [workoutDate, setWorkoutDate] = useState(() => recordingDate())
   const [dailyEdit, setDailyEdit] = useState<{ id: string; date: string } | null>(null)
-  const [dailyManageMessage, setDailyManageMessage] = useState('')
+  const [dailyManageMessage, setDailyManageMessage] = useState(journalLoad.error)
   const [deletedDaily, setDeletedDaily] = useState<{ record: DailyRecording; history: HistoryEntry[] } | null>(null)
   const [dailyCopyMessage, setDailyCopyMessage] = useState('')
   const [historyExercise, setHistoryExercise] = useState<string | null>(null)
@@ -437,6 +442,7 @@ function App() {
                 setWeights: perSetWeights,
                 unit: settings.unit,
                 reps: repsArr,
+                memo: memos[k] ?? '',
                 completed: true
               })
             }
@@ -445,13 +451,14 @@ function App() {
       })
     })
 
+    const savedHistoryKeys = new Set<string>()
     history.forEach((entry) => {
       if (entry.name && entry.name.trim().toLowerCase() === targetName) {
         const entryKey = `${entry.week}-${entry.day}`
+        if (savedHistoryKeys.has(entryKey)) return
         const existing = map.get(entryKey)
-        if (!existing || entry.reps.some((r) => r.trim() !== '')) {
-          map.set(entryKey, entry)
-        }
+        map.set(entryKey, { ...entry, memo: historyMemoFor(entry, dailyRecordings, existing?.memo) })
+        savedHistoryKeys.add(entryKey)
       }
     })
 
@@ -498,6 +505,7 @@ function App() {
             setWeights: [],
             unit: settings.unit,
             reps: [],
+            memo: memos[key] ?? '',
             completed: false
           })
         })
@@ -566,7 +574,6 @@ function App() {
       'workout-hidden-memos': hiddenMemoFields,
       'workout-completed': completed,
       'workout-history': history,
-      'workout-daily-recordings': dailyRecordings,
       'workout-main-templates': templates,
       'workout-day-muscles': dayMuscles,
       'workout-day-focuses': dayFocuses,
@@ -579,15 +586,18 @@ function App() {
       'workout-apply-to-all-weeks': applyToAllWeeks,
   })
 
-  const persistAppData = (savedValues: Record<string, unknown>) => {
+  const persistAppData = (savedValues: Record<string, unknown>, nextJournal?: DailyRecording[]) => {
     try {
+      saveError.current = ''
+      if (nextJournal) journalRaw.current = writeJournal(localStorage, journalRaw.current, nextJournal)
       Object.entries(savedValues).forEach(([key, value]) => localStorage.setItem(key, JSON.stringify(value)))
       const savedAt = new Date().toISOString()
       localStorage.setItem('workout-last-saved-at', JSON.stringify(savedAt))
       setLastSavedAt(savedAt)
       setSaveStatus('saved')
       return true
-    } catch {
+    } catch (error) {
+      saveError.current = error instanceof Error ? error.message : '저장 공간을 확인해주세요.'
       setSaveStatus('error')
       return false
     }
@@ -1341,12 +1351,13 @@ function App() {
         date: recordingDateLabel(date), week: selectedWeek, day: day.title,
         sets: settings.sets, weight: settings.weight, unit: settings.unit,
         setWeights: setWeightsFor(selectedWeek, selectedDay, index),
-        reps: recordsFor(selectedWeek, selectedDay, index), completed: true,
+        reps: recordsFor(selectedWeek, selectedDay, index),
+        memo: memos[currentKey(index)] ?? '', completed: true,
       }
     })
     const nextHistory = [...entries, ...history.filter((item) => !item.id.startsWith(`daily-${entry.id}-`))]
-    if (!persistAppData({ ...getSavedValues(), 'workout-daily-recordings': nextDaily, 'workout-completed': nextCompleted, 'workout-history': nextHistory })) {
-      setDailyRecordMessage('저장 공간이 부족해 기록을 저장하지 못했습니다.')
+    if (!persistAppData({ ...getSavedValues(), 'workout-completed': nextCompleted, 'workout-history': nextHistory }, nextDaily)) {
+      setDailyRecordMessage(saveError.current || '기록을 저장하지 못했습니다.')
       return
     }
     setDailyRecordings(nextDaily)
@@ -1357,13 +1368,65 @@ function App() {
   }
 
   const saveDailyChanges = (nextDaily: DailyRecording[], nextHistory: HistoryEntry[]) => {
-    if (!persistAppData({ ...getSavedValues(), 'workout-daily-recordings': nextDaily, 'workout-history': nextHistory })) {
-      setDailyManageMessage('변경 내용을 저장하지 못했습니다. 다시 시도해주세요.')
+    if (!persistAppData({ ...getSavedValues(), 'workout-history': nextHistory }, nextDaily)) {
+      setDailyManageMessage(saveError.current || '변경 내용을 저장하지 못했습니다.')
       return false
     }
     setDailyRecordings(nextDaily)
     setHistory(nextHistory)
     return true
+  }
+
+  const exportJournal = async () => {
+    try {
+      const raw = localStorage.getItem('workout-daily-recordings')
+      const data = { version: 1, exportedAt: new Date().toISOString(), dailyRecordings,
+        ...(journalLoad.error ? { unreadableOriginal: raw } : {}) }
+      const file = new File([JSON.stringify(data, null, 2)], `workout-journal-${recordingDate()}.json`, { type: 'application/json' })
+      if (navigator.canShare?.({ files: [file] }) && navigator.share) {
+        await navigator.share({ files: [file] })
+      } else {
+        const url = URL.createObjectURL(file)
+        const link = document.createElement('a')
+        link.href = url; link.download = file.name; link.click()
+        window.setTimeout(() => URL.revokeObjectURL(url), 60000)
+      }
+    } catch (error) {
+      if (!(error instanceof Error && error.name === 'AbortError')) setDailyManageMessage('백업 파일을 열지 못했습니다. 다시 시도해주세요.')
+    }
+  }
+
+  const importJournalFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    try {
+      if (file.size > 10 * 1024 * 1024) throw new Error('10MB 이하의 일지 백업 파일을 선택해주세요.')
+      setJournalImport(parseJournalFile(await file.text()))
+      setDailyManageMessage('아래 내용을 확인한 뒤 추가해주세요. 같은 ID의 기존 기록은 유지됩니다.')
+    } catch (error) { setDailyManageMessage(error instanceof Error ? error.message : '백업 파일을 읽지 못했습니다.') }
+  }
+
+  const previewJournalBackup = () => {
+    const backup = journalBackups(localStorage)[0]
+    if (!backup) { setDailyManageMessage('이 저장 공간에는 자동 백업이 없습니다. 다른 브라우저나 홈 화면 앱의 데이터는 여기서 불러올 수 없습니다.'); return }
+    setJournalImport(backup.records)
+    setDailyManageMessage('최근 변경 전 백업입니다. 아래 기록을 확인한 뒤 추가해주세요.')
+  }
+
+  const confirmJournalImport = () => {
+    if (!journalImport) return
+    const existingIds = new Set(dailyRecordings.map((record) => record.id))
+    const added = journalImport.filter((record) => !existingIds.has(record.id))
+    const importedHistory: HistoryEntry[] = added.flatMap((record) => record.exercises.map((exercise, index) => ({
+      id: `daily-${record.id}-${index}`, name: exercise.name, date: recordingDateLabel(record.date),
+      week: record.week, day: record.day, sets: exercise.reps.filter((rep) => rep.trim()).length,
+      weight: exercise.weights.find((weight) => weight.trim()) ?? '', setWeights: exercise.weights,
+      reps: exercise.reps, unit: exercise.unit as WeightUnit, memo: exercise.memo, completed: true,
+    })))
+    if (!saveDailyChanges(mergeJournal(dailyRecordings, journalImport), [...importedHistory, ...history])) return
+    setJournalImport(null)
+    setDailyManageMessage(`${added.length}개 운동 기록을 추가했습니다.`)
   }
 
   const saveDailyDate = () => {
@@ -1440,11 +1503,6 @@ function App() {
   // --- Apply Selected Muscles to Exercises & Open Detail Template Modal ---
   const handleApplyDayPicker = () => {
     const currentList = dayMuscles[selectedDay] || []
-    if (currentList.length === 0) {
-      alert('반영할 부위를 하나 이상 선택해주세요.')
-      return
-    }
-
     handleOpenApplyModal(currentList)
 
   }
@@ -1571,46 +1629,6 @@ function App() {
         includeInWorkout: exercise.includeInWorkout === false
       })
     }))
-  }
-
-  const handleApplySelectedTemplateExercises = () => {
-    if (!activeTemplate) return
-    const exercisesToApply = activeTemplate.exercises.filter(
-      (exercise) => exercise.includeInWorkout !== false && exercise.name.trim() !== ''
-    )
-    if (exercisesToApply.length === 0) {
-      alert('DAY에 적용할 운동을 체크해주세요.')
-      return
-    }
-
-    const nextNames = { ...names }
-    const nextExerciseMuscles = { ...exerciseMuscles }
-    const nextOverrides = { ...overrides }
-    workoutDays[selectedDay].exercises.forEach((baseExercise, index) => {
-      const key = keyFor(selectedWeek, selectedDay, index)
-      const exercise = exercisesToApply[index]
-      const previousName = names[key] ?? baseExercise.name
-      nextNames[key] = exercise?.name ?? ''
-      nextExerciseMuscles[key] = exercise ? activeTemplate.name : ''
-      const initialWeight = selectedWeek === 'W1' && exercise ? templateStartWeight(exercise) : ''
-        const applyOneRm = selectedWeek === 'W1' && !!estimatedStartWeightFromOneRm(exercise?.oneRm ?? '')
-      nextOverrides[key] = exercise
-        ? {
-            sets: exercise.sets.toString(),
-          weight: applyOneRm ? initialWeight : previousName === exercise.name ? overrides[key]?.weight || initialWeight : initialWeight,
-          unit: applyOneRm ? 'kg' : previousName === exercise.name ? overrides[key]?.unit ?? 'kg' : 'kg'
-          }
-        : { sets: '', weight: '', unit: 'kg' }
-    })
-    setNames(nextNames)
-    setExerciseMuscles(nextExerciseMuscles)
-    setOverrides(nextOverrides)
-
-    const nextMuscles = [activeTemplate.name]
-    setDayMuscles((current) => ({ ...current, [selectedDay]: nextMuscles }))
-    setDayFocuses((current) => ({ ...current, [selectedDay]: nextMuscles.join(' + ') }))
-    setShowDayPicker(false)
-    setActiveView('workout')
   }
 
   type ApplyExercise = { key: string; tplName: string; name: string; sets: number; oneRm?: string; sourceIndex?: number }
@@ -1756,6 +1774,20 @@ function App() {
             <button onClick={() => void copyDailyRecordings()} disabled={!dailyRecordings.length}>전체 기록 복사</button>
             <button onClick={() => setActiveView('workout')}>운동 기록으로</button>
           </div>
+          <div className="journal-backup-actions">
+            <button onClick={() => void exportJournal()} disabled={!dailyRecordings.length && !journalLoad.error}>일지 백업</button>
+            <label>백업 불러오기<input type="file" accept=".json,application/json" onChange={(event) => void importJournalFile(event)} /></label>
+            <button onClick={previewJournalBackup}>최근 자동 백업 확인</button>
+          </div>
+          {journalImport ? <div className="journal-import-preview">
+            <h3>불러올 기록 확인 ({journalImport.length}개)</h3>
+            <div>{journalImport.map((record) => <section key={record.id}>
+              <strong>{recordingDateLabel(record.date)} · {record.week} {record.day}</strong>
+              {record.exercises.map((exercise, index) => <p className="daily-exercise" key={index}>{formatDailyExercise(exercise, index)}</p>)}
+            </section>)}</div>
+            <button onClick={confirmJournalImport}>기존 기록에 추가</button>
+            <button onClick={() => setJournalImport(null)}>취소</button>
+          </div> : null}
           {dailyCopyMessage ? <p role="status">{dailyCopyMessage}</p> : null}
           {dailyManageMessage || deletedDaily ? <div className="daily-manage-status">
             <p role="status">{dailyManageMessage}</p>
@@ -1849,21 +1881,6 @@ function App() {
                     onClick={() => setDeleteConfirmTemplate(activeTemplate)}
                   >
                     부위 삭제
-                  </button>
-                </div>
-              </div>
-
-              <div className="template-apply-toolbar">
-                <label className="template-target-day">
-                  적용할 DAY
-                  <select value={selectedDay} onChange={(event) => setSelectedDay(Number(event.target.value))}>
-                    {workoutDays.map((workout, index) => <option key={workout.title} value={index}>{workout.title}</option>)}
-                  </select>
-                  <span>{selectedWeek}</span>
-                </label>
-                <div className="template-apply-actions">
-                  <button type="button" className="template-apply-btn" onClick={handleApplySelectedTemplateExercises}>
-                    선택 운동 적용 ({activeTemplate.exercises.filter((exercise) => exercise.includeInWorkout !== false && exercise.name.trim() !== '').length})
                   </button>
                 </div>
               </div>
@@ -1991,7 +2008,7 @@ function App() {
                 <p>💡 <strong>템플릿 사용 안내</strong></p>
                 <ul>
                   <li>부위당 최대 15개 운동까지 등록할 수 있습니다.</li>
-                  <li>운동명 왼쪽에 1RM(kg)을 입력하면 W1 시작 중량을 약 75%(8회 + 2 RIR 기준)로 계산합니다. 선택 운동 적용 시 반영됩니다.</li>
+                  <li>운동명 왼쪽에 1RM(kg)을 입력하면 W1 시작 중량을 약 75%(8회 + 2 RIR 기준)로 계산합니다. 운동 기록 화면의 선택 부위 운동 반영에서 적용됩니다.</li>
                   <li>여기서 편집한 템플릿은 원본으로 안전하게 보존됩니다.</li>
                   <li>Day에서 템플릿을 불러오더라도, Day의 개별 수정이 원본 템플릿을 변경하지 않습니다.</li>
                 </ul>
@@ -2202,9 +2219,6 @@ function App() {
                     title="최근 삭제한 운동과 기록 되돌리기"
                   >
                     ← 되돌리기
-                  </button>
-                  <button className="load-template-btn" onClick={() => handleOpenApplyModal()}>
-                    📋 상세 템플릿 목록
                   </button>
                   <span className="progress-label">{completedCount} / {configuredCount} 완료</span>
                 </div>
@@ -2529,6 +2543,7 @@ function App() {
                           <span>{rep ? `${rep}회` : '-'}</span>
                         </div>
                       ))}
+                      {entry.memo?.trim() ? <div className="history-memo"><strong>Memo</strong><p>{entry.memo}</p></div> : null}
                     </article>
                   ))}
                 </div>
