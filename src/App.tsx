@@ -3,6 +3,8 @@ import './App.css'
 import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, upsertDailyRecording, assignExerciseSlots, historyMemoFor } from './dailyRecording'
 import type { DailyRecording } from './dailyRecording'
 import { readJournal, writeJournal, journalBackups, parseJournalFile, mergeJournal } from './journalStorage'
+import { serializeRoutine, parseRoutineFile, addImportedRoutine } from './routineSharing'
+import type { SavedRoutine } from './routineSharing'
 
 type Exercise = { name: string; muscle: string; sets: number; weight?: number; note?: string }
 type WorkoutDay = { title: string; focus: string; exercises: Exercise[] }
@@ -11,13 +13,6 @@ type SetWeightRecords = Record<string, string[]>
 type WeightUnit = 'kg' | 'lb' | '칸' | '장'
 type ExerciseOverrides = Record<string, { sets: string; weight: string; unit?: WeightUnit }>
 type HistoryEntry = { id: string; name: string; date: string; week: string; day: string; sets: string | number; weight: string; setWeights?: string[]; unit?: WeightUnit; reps: string[]; completed?: boolean; memo?: string }
-type SavedRoutineExercise = { name: string; muscle: string; sets: string; weight: string; setWeights?: string[]; unit: WeightUnit }
-type SavedRoutine = {
-  id: string
-  name: string
-  createdAt: string
-  days: Array<{ focus: string; muscles: string[]; order: number[]; exercises: SavedRoutineExercise[] }>
-}
 type ExerciseUndoSnapshot = {
   week: string
   dayIndex: number
@@ -250,6 +245,8 @@ function App() {
   const [savedRoutines, setSavedRoutines] = useState<SavedRoutine[]>(() => readStorage('workout-saved-routines', []))
   const [selectedSavedRoutineId, setSelectedSavedRoutineId] = useState('')
   const [routineNameInput, setRoutineNameInput] = useState('')
+  const [routineShareMessage, setRoutineShareMessage] = useState('')
+  const [routineImport, setRoutineImport] = useState<SavedRoutine | null>(null)
   const [exerciseUndoStack, setExerciseUndoStack] = useState<ExerciseUndoSnapshot[]>([])
   const [draggedExerciseIndex, setDraggedExerciseIndex] = useState<number | null>(null)
   const [draggedExerciseDayIndex, setDraggedExerciseDayIndex] = useState<number | null>(null)
@@ -707,6 +704,56 @@ function App() {
     if (!routine || !window.confirm(`'${routine.name}' 저장 루틴을 삭제할까요?`)) return
     setSavedRoutines((current) => current.filter((item) => item.id !== routine.id))
     setSelectedSavedRoutineId('')
+  }
+
+  const exportSelectedRoutine = async (downloadOnly = false) => {
+    const routine = savedRoutines.find((item) => item.id === selectedSavedRoutineId)
+    if (!routine) return
+    setRoutineShareMessage('')
+    try {
+      const file = new File([serializeRoutine(routine)], `workout-routine-${recordingDate()}.json`, { type: 'application/json' })
+      if (!downloadOnly && navigator.canShare?.({ files: [file] }) && navigator.share) {
+        await navigator.share({ files: [file] })
+      } else {
+        const url = URL.createObjectURL(file)
+        const link = document.createElement('a')
+        link.href = url; link.download = file.name; link.click()
+        window.setTimeout(() => URL.revokeObjectURL(url), 60000)
+        setRoutineShareMessage('루틴 파일을 다운로드했습니다. 이 파일을 상대방에게 보내주세요.')
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return
+      setRoutineShareMessage('공유를 열지 못했습니다. 파일로 저장한 뒤 보내주세요.')
+    }
+  }
+
+  const importRoutineFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setRoutineImport(null)
+    try {
+      if (file.size > 1024 * 1024) throw new Error('1MB 이하의 루틴 파일을 선택해주세요.')
+      setRoutineImport(parseRoutineFile(await file.text()))
+      setRoutineShareMessage('내용을 확인하고 저장한 루틴에 추가해주세요.')
+    } catch {
+      setRoutineShareMessage('루틴 파일을 읽지 못했습니다. 일지 백업이 아닌 루틴 공유 파일을 선택해주세요.')
+    }
+  }
+
+  const confirmRoutineImport = () => {
+    if (!routineImport) return
+    const id = `routine-import-${crypto.randomUUID()}`
+    const next = addImportedRoutine(savedRoutines, routineImport, id)
+    // Import only into the routine library; applying to a WEEK remains a separate, confirmed action.
+    if (!persistAppData({ 'workout-saved-routines': next })) {
+      setRoutineShareMessage('저장하지 못했습니다. 저장 공간을 확인하고 다시 시도해주세요.')
+      return
+    }
+    setSavedRoutines(next)
+    setSelectedSavedRoutineId(id)
+    setRoutineImport(null)
+    setRoutineShareMessage(`'${routineImport.name}'을 추가했습니다. 적용할 WEEK를 선택한 뒤 위의 불러오기를 누르세요.`)
   }
 
   const reorderExerciseSlots = (sourceSlot: number, targetSlot: number) => {
@@ -2141,6 +2188,28 @@ function App() {
               <button type="button" onClick={applySelectedSavedRoutine} disabled={!selectedSavedRoutineId}>불러오기</button>
               <button type="button" onClick={deleteSelectedSavedRoutine} disabled={!selectedSavedRoutineId}>삭제</button>
             </div>
+            <div className="routine-share-controls">
+              <button type="button" disabled={!selectedSavedRoutineId} onClick={() => void exportSelectedRoutine()}>선택 루틴 공유</button>
+              <button type="button" disabled={!selectedSavedRoutineId} onClick={() => void exportSelectedRoutine(true)}>파일로 저장</button>
+              <label>루틴 파일 가져오기<input type="file" accept=".json,application/json" aria-label="루틴 파일 가져오기" onChange={(event) => void importRoutineFile(event)} /></label>
+              <p>현재 WEEK를 이름을 붙여 루틴 저장한 뒤 공유하세요. 7일치 운동·순서·목표 세트·설정 중량이 포함됩니다. 운동 일지와 메모는 포함되지 않습니다.</p>
+            </div>
+            {routineShareMessage && <p className="routine-share-status" role="status">{routineShareMessage}</p>}
+            {routineImport && <section className="routine-import-preview" aria-label="가져올 루틴 확인">
+              <h3>{routineImport.name} · 7일 루틴</h3>
+              <div>{routineImport.days.map((routineDay, dayIndex) => <section key={dayIndex}>
+                <h4>Day {dayIndex + 1} · {routineDay.focus || '자율 운동'}</h4>
+                <ol>{routineDay.order.filter((index) => routineDay.exercises[index].name.trim()).map((index) => {
+                  const exercise = routineDay.exercises[index]
+                  return <li key={index}>{exercise.name} · {exercise.sets || '-'}세트 · 기준 {exercise.weight ? `${exercise.weight}${exercise.unit}` : '중량 미설정'}
+                    {exercise.setWeights?.some((weight) => weight.trim()) && <span> · {exercise.setWeights.map((weight, setIndex) => `S${setIndex + 1} ${weight ? `${weight}${exercise.unit}` : '-'}`).join(', ')}</span>}
+                  </li>
+                })}</ol>
+              </section>)}</div>
+              <p>저장한 루틴 목록에 추가됩니다. 현재 운동 계획에 적용하려면 추가 후 ‘불러오기’를 누르세요.</p>
+              <button type="button" onClick={confirmRoutineImport}>저장한 루틴에 추가</button>
+              <button type="button" onClick={() => { setRoutineImport(null); setRoutineShareMessage('') }}>취소</button>
+            </section>}
           </section>
           <nav className="day-tabs">
             {workoutDays.map((workout, index) => (

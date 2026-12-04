@@ -531,3 +531,20 @@ footer { display: flex; justify-content: space-between; border-top: 1px solid va
 .journal-import-preview > div { max-height: 45vh; overflow-y: auto; }
 .journal-import-preview section { padding: 12px 0; border-bottom: 1px solid var(--line); }
 .journal-import-preview button { margin: 12px 8px 0 0; }
+
+.routine-share-controls { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
+.routine-share-controls button, .routine-share-controls label, .routine-import-preview button { min-height: 44px; padding: 10px 12px; border: 1px solid #6870ff; border-radius: 6px; background: #252735; color: #e2e4ff; font: inherit; font-size: 13px; cursor: pointer; }
+.routine-share-controls button:disabled { opacity: .45; cursor: not-allowed; }
+.routine-share-controls label { position: relative; display: inline-flex; align-items: center; }
+.routine-share-controls input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.routine-share-controls label:focus-within { outline: 2px solid var(--coral); outline-offset: 2px; }
+.routine-share-controls p, .routine-share-status { flex-basis: 100%; margin: 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.routine-share-controls p { color: var(--muted); }
+.routine-share-status { color: #bde85a; }
+.routine-import-preview { width: 100%; min-width: 0; padding: 14px; border: 1px solid #6870ff; }
+.routine-import-preview > div { max-height: 45vh; overflow-y: auto; }
+.routine-import-preview h3, .routine-import-preview li { overflow-wrap: anywhere; }
+.routine-import-preview h4 { margin: 14px 0 8px; }
+.routine-import-preview ol { padding-left: 24px; }
+.routine-import-preview li, .routine-import-preview p { font-size: 13px; line-height: 1.7; }
+.routine-import-preview button { margin: 8px 8px 0 0; }
