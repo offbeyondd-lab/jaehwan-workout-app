@@ -5,6 +5,9 @@ import type { DailyRecording } from './dailyRecording'
 import { readJournal, writeJournal, journalBackups, parseJournalFile, mergeJournal } from './journalStorage'
 import { serializeRoutine, parseRoutineFile, addImportedRoutine, mergeRoutineMemo, syncRoutineTemplates } from './routineSharing'
 import type { SavedRoutine } from './routineSharing'
+import coachingProgram from './gptCoachingProgram.json'
+
+const builtInCoachingRoutine = parseRoutineFile(JSON.stringify(coachingProgram))
 
 type Exercise = { name: string; muscle: string; sets: number; weight?: number; note?: string }
 type WorkoutDay = { title: string; focus: string; exercises: Exercise[] }
@@ -243,6 +246,8 @@ function App() {
   const [exerciseOrders, setExerciseOrders] = useState<Record<string, number[]>>(() => readStorage('workout-exercise-orders', {}))
   const [visibleEmptySlots, setVisibleEmptySlots] = useState<Record<string, number>>(() => readStorage('workout-visible-empty-slots', {}))
   const [savedRoutines, setSavedRoutines] = useState<SavedRoutine[]>(() => readStorage('workout-saved-routines', []))
+  const availableSavedRoutines = savedRoutines.some((routine) => routine.id === builtInCoachingRoutine.id)
+    ? savedRoutines : [builtInCoachingRoutine, ...savedRoutines]
   const [selectedSavedRoutineId, setSelectedSavedRoutineId] = useState('')
   const [routineNameInput, setRoutineNameInput] = useState('')
   const [routineShareMessage, setRoutineShareMessage] = useState('')
@@ -707,7 +712,7 @@ function App() {
   }
 
   const applySelectedSavedRoutine = () => {
-    const routine = savedRoutines.find((item) => item.id === selectedSavedRoutineId)
+    const routine = availableSavedRoutines.find((item) => item.id === selectedSavedRoutineId)
     if (routine) setRoutineApplyPreview({ routine, week: selectedWeek })
   }
 
@@ -719,7 +724,7 @@ function App() {
   }
 
   const exportSelectedRoutine = async (downloadOnly = false) => {
-    const routine = savedRoutines.find((item) => item.id === selectedSavedRoutineId)
+    const routine = availableSavedRoutines.find((item) => item.id === selectedSavedRoutineId)
     if (!routine) return
     setRoutineShareMessage('')
     try {
@@ -2194,13 +2199,13 @@ function App() {
                 onChange={(event) => setSelectedSavedRoutineId(event.target.value)}
               >
                 <option value="">저장한 루틴 선택</option>
-                {savedRoutines.map((routine) => {
+                {availableSavedRoutines.map((routine) => {
                   const exerciseCount = routine.days.reduce((total, routineDay) => total + routineDay.exercises.filter((exercise) => exercise.name.trim()).length, 0)
                   return <option key={routine.id} value={routine.id}>{routine.name} · 7일 / {exerciseCount}종목 · {routine.createdAt}</option>
                 })}
               </select>
               <button type="button" onClick={applySelectedSavedRoutine} disabled={!selectedSavedRoutineId}>불러오기</button>
-              <button type="button" onClick={deleteSelectedSavedRoutine} disabled={!selectedSavedRoutineId}>삭제</button>
+              <button type="button" onClick={deleteSelectedSavedRoutine} disabled={!savedRoutines.some((routine) => routine.id === selectedSavedRoutineId)}>삭제</button>
             </div>
             <div className="routine-share-controls">
               <button type="button" disabled={!selectedSavedRoutineId} onClick={() => void exportSelectedRoutine()}>선택 루틴 공유</button>
