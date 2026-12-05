@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
-import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, upsertDailyRecording, assignExerciseSlots, historyMemoFor } from './dailyRecording'
+import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, upsertDailyRecording, assignExerciseSlots, historyMemoFor, recordingCalendarDays, shiftRecordingMonth, recordingsOnDate, recordingCountsByDate } from './dailyRecording'
 import type { DailyRecording } from './dailyRecording'
 import { readJournal, writeJournal, journalBackups, parseJournalFile, mergeJournal } from './journalStorage'
 import { serializeRoutine, parseRoutineFile, addImportedRoutine, mergeRoutineMemo, syncRoutineTemplates } from './routineSharing'
@@ -300,6 +300,7 @@ function App() {
   const journalRaw = useRef(journalLoad.raw)
   const saveError = useRef('')
   const [dailyRecordings, setDailyRecordings] = useState<DailyRecording[]>(journalLoad.records)
+  const [dailySelectedDate, setDailySelectedDate] = useState(() => recordingDate())
   const [journalImport, setJournalImport] = useState<DailyRecording[] | null>(null)
   const [dailyRecordMessage, setDailyRecordMessage] = useState('')
   const [hasSavedWorkout, setHasSavedWorkout] = useState(false)
@@ -1430,6 +1431,7 @@ function App() {
     setHistory(nextHistory)
     setCompleted(nextCompleted)
     setHasSavedWorkout(true)
+    setDailySelectedDate(date)
     setDailyRecordMessage(`${recordingDateLabel(date)} · ${day.title} 기록 저장됨`)
   }
 
@@ -1502,6 +1504,7 @@ function App() {
       const nextHistory = history.map((item) => item.id.startsWith(`daily-${dailyEdit.id}-`)
         ? { ...item, date: recordingDateLabel(dailyEdit.date) } : item)
       if (!saveDailyChanges(nextDaily, nextHistory)) return
+      setDailySelectedDate(dailyEdit.date)
       setDailyManageMessage(`${recordingDateLabel(dailyEdit.date)}로 날짜를 변경했습니다.`)
       setDailyEdit(null)
     } catch (error) {
@@ -1526,6 +1529,7 @@ function App() {
       return
     }
     if (!saveDailyChanges(upsertDailyRecording(dailyRecordings, record), [...removedHistory, ...history])) return
+    setDailySelectedDate(record.date)
     setDeletedDaily(null)
     setDailyManageMessage('삭제한 기록을 되돌렸습니다.')
   }
@@ -1540,6 +1544,16 @@ function App() {
   }
 
   const dailyDates = [...new Set(dailyRecordings.map((record) => record.date))].sort((a, b) => b.localeCompare(a))
+  const dailyMonth = dailySelectedDate.slice(0, 7)
+  const dailyCalendarDays = recordingCalendarDays(dailyMonth)
+  const dailyCounts = recordingCountsByDate(dailyRecordings)
+  const selectedDailyRecords = recordingsOnDate(dailyRecordings, dailySelectedDate)
+  const monthWorkoutDays = dailyDates.filter((date) => date.startsWith(dailyMonth)).length
+  const selectDailyDate = (date: string) => {
+    if (!isRecordingDate(date)) return
+    setDailySelectedDate(date)
+    setDailyEdit(null)
+  }
   const dailyRecordingText = dailyDates.map((date) => [
     recordingDateLabel(date),
     ...dailyRecordings.filter((record) => record.date === date).map((record) =>
@@ -1840,6 +1854,40 @@ function App() {
             <button onClick={() => void copyDailyRecordings()} disabled={!dailyRecordings.length}>전체 기록 복사</button>
             <button onClick={() => setActiveView('workout')}>운동 기록으로</button>
           </div>
+          <section className="daily-calendar" aria-label="운동 기록 달력">
+            <div className="daily-calendar-nav">
+              <button aria-label="이전 달" disabled={dailyMonth === '0001-01'} onClick={() => selectDailyDate(shiftRecordingMonth(dailySelectedDate, -1))}>‹</button>
+              <label className="daily-month-picker">조회 월
+                <input type="month" aria-label="달력 조회 월" min="0001-01" max="9999-12" value={dailyMonth} onChange={(event) => selectDailyDate(`${event.target.value}-01`)} />
+              </label>
+              <button aria-label="다음 달" disabled={dailyMonth === '9999-12'} onClick={() => selectDailyDate(shiftRecordingMonth(dailySelectedDate, 1))}>›</button>
+              <button className="daily-today" onClick={() => selectDailyDate(recordingDate())}>오늘</button>
+            </div>
+            <div className="daily-calendar-summary">
+              <p aria-live="polite">{Number(dailyMonth.slice(0, 4))}년 {Number(dailyMonth.slice(5))}월 · 운동한 날 <strong>{monthWorkoutDays}일</strong></p>
+              <span><i aria-hidden="true" /> 운동 기록 있음</span>
+            </div>
+            <table className="daily-calendar-grid" aria-label={`${dailyMonth} 운동 달력`}>
+              <thead><tr>{['일', '월', '화', '수', '목', '금', '토'].map((weekday) => <th scope="col" key={weekday}>{weekday}</th>)}</tr></thead>
+              <tbody>{Array.from({ length: dailyCalendarDays.length / 7 }, (_, weekIndex) => (
+                <tr key={weekIndex}>{dailyCalendarDays.slice(weekIndex * 7, weekIndex * 7 + 7).map((date, dayIndex) => {
+                  const count = date ? dailyCounts.get(date) ?? 0 : 0
+                  return <td key={date ?? `empty-${dayIndex}`}>
+                    {date ? <button
+                      className={`daily-calendar-day${count ? ' has-record' : ''}${date === dailySelectedDate ? ' selected' : ''}`}
+                      aria-label={`${recordingDateLabel(date)} · ${count ? `운동 기록 ${count}개` : '운동 기록 없음'}`}
+                      aria-pressed={date === dailySelectedDate}
+                      aria-current={date === recordingDate() ? 'date' : undefined}
+                      onClick={() => selectDailyDate(date)}
+                    >
+                      <span>{Number(date.slice(8))}</span>
+                      <span className="daily-calendar-mark" aria-hidden="true">{count ? <><i />{count}개</> : '\u00a0'}</span>
+                    </button> : null}
+                  </td>
+                })}</tr>
+              ))}</tbody>
+            </table>
+          </section>
           <div className="journal-backup-actions">
             <button onClick={() => void exportJournal()} disabled={!dailyRecordings.length && !journalLoad.error}>일지 백업</button>
             <label>백업 불러오기<input type="file" accept=".json,application/json" onChange={(event) => void importJournalFile(event)} /></label>
@@ -1859,10 +1907,10 @@ function App() {
             <p role="status">{dailyManageMessage}</p>
             {deletedDaily ? <button onClick={undoDeleteDailyRecording}>최근 삭제 되돌리기</button> : null}
           </div> : null}
-          {!dailyRecordings.length ? <p className="daily-empty">운동 완료를 누르면 날짜별 운동 기록이 여기에 쌓입니다.</p> : dailyDates.map((date) => (
-            <article className="daily-date" key={date}>
-              <h3>{recordingDateLabel(date)}</h3>
-              {dailyRecordings.filter((record) => record.date === date).map((record) => (
+            <article className="daily-date" aria-label="선택한 날짜의 운동 기록">
+              <h3>{recordingDateLabel(dailySelectedDate)} <small>· {selectedDailyRecords.length}개 기록</small></h3>
+              {!selectedDailyRecords.length ? <p className="daily-empty">{dailyRecordings.length ? '이 날짜에는 저장된 운동 기록이 없습니다. 표시된 날짜를 눌러 기록을 확인하세요.' : '운동 완료를 누르면 달력에 표시되고, 날짜를 눌러 기록을 볼 수 있습니다.'}</p> : null}
+              {selectedDailyRecords.map((record) => (
                 <div className="daily-session" key={record.id}>
                   <div className="daily-session-header">
                     <p className="daily-session-title">{record.week} {record.day} · {record.focus}</p>
@@ -1880,7 +1928,6 @@ function App() {
                 </div>
               ))}
             </article>
-          ))}
         </section>
       ) : null}
 

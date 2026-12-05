@@ -1,6 +1,43 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, upsertDailyRecording, assignExerciseSlots, historyMemoFor } from './dailyRecording.ts'
+import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, upsertDailyRecording, assignExerciseSlots, historyMemoFor, recordingCalendarDays, shiftRecordingMonth, recordingsOnDate, recordingCountsByDate } from './dailyRecording.ts'
+
+test('calendar aligns Sundays, covers leap days and six-row months', () => {
+  const december = recordingCalendarDays('2026-12')
+  assert.deepEqual(december.slice(0, 3), [null, null, '2026-12-01'])
+  assert.equal(december.filter(Boolean).length, 31)
+  assert.equal(december.length % 7, 0)
+  assert.equal(recordingCalendarDays('2024-02').filter(Boolean).at(-1), '2024-02-29')
+  assert.equal(recordingCalendarDays('2026-02').filter(Boolean).length, 28)
+  assert.equal(recordingCalendarDays('2026-08').length, 42)
+  assert.equal(recordingCalendarDays('2026-11')[0], '2026-11-01')
+  assert.deepEqual(recordingCalendarDays('2026-13'), [])
+})
+
+test('month navigation crosses years and never skips February from the 31st', () => {
+  assert.equal(shiftRecordingMonth('2026-12-31', 1), '2027-01-01')
+  assert.equal(shiftRecordingMonth('2027-01-31', 1), '2027-02-01')
+  assert.equal(shiftRecordingMonth('2026-01-12', -1), '2025-12-01')
+  assert.equal(shiftRecordingMonth('0001-01-01', -1), '0001-01-01')
+  assert.equal(shiftRecordingMonth('9999-12-01', 1), '9999-12-01')
+})
+
+test('calendar marks every saved session and follows edits, deletion and undo without mutating records', () => {
+  const first = { id: 'a', date: '2026-12-03', savedAt: '2026-12-03T00:00:00Z', week: 'W1', day: 'Day 1', focus: '가슴', exercises: [{ name: '벤치', unit: 'kg', weights: ['75'], reps: ['10'], memo: 'RIR 2' }] }
+  const records = [first, { ...first, id: 'b', savedAt: '2026-12-03T09:00:00Z' }, { ...first, id: 'c', date: '2026-11-30' }]
+  const original = JSON.stringify(records)
+  assert.equal(recordingCountsByDate(records).get('2026-12-03'), 2)
+  assert.deepEqual(recordingsOnDate(records, '2026-12-03').map(r => r.id), ['b', 'a'])
+  assert.equal(recordingsOnDate(records, '2026-12-03')[1].exercises[0].memo, 'RIR 2')
+  assert.deepEqual(recordingsOnDate(records, '2026-12-04'), [])
+  assert.equal(JSON.stringify(records), original)
+  const moved = changeDailyRecordingDate(records, 'a', '2026-11-30')
+  assert.equal(recordingCountsByDate(moved).get('2026-11-30'), 2)
+  assert.equal(recordingCountsByDate(moved).get('2026-12-03'), 1)
+  const removed = moved.filter(r => r.id !== 'b')
+  assert.equal(recordingCountsByDate(removed).has('2026-12-03'), false)
+  assert.equal(recordingCountsByDate(upsertDailyRecording(removed, records[1])).get('2026-12-03'), 1)
+})
 
 test('Korean calendar date handles UTC day boundary', () => {
   assert.equal(recordingDate(new Date('2026-12-01T15:01:00Z')), '2026-12-02')

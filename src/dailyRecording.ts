@@ -36,6 +36,39 @@ export const isRecordingDate = (date: string) => {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date
 }
 
+// Use UTC only for calendar arithmetic; stored dates are Seoul calendar dates.
+export const recordingCalendarDays = (month: string): Array<string | null> => {
+  if (!isRecordingDate(`${month}-01`)) return []
+  const first = new Date(`${month}-01T00:00:00Z`)
+  const last = new Date(first)
+  last.setUTCMonth(last.getUTCMonth() + 1)
+  last.setUTCDate(0)
+  const offset = first.getUTCDay()
+  const length = last.getUTCDate()
+  return Array.from({ length: Math.ceil((offset + length) / 7) * 7 }, (_, index) => {
+    const day = index - offset + 1
+    return day > 0 && day <= length ? `${month}-${String(day).padStart(2, '0')}` : null
+  })
+}
+
+export const shiftRecordingMonth = (date: string, amount: number) => {
+  if (!isRecordingDate(date)) return date
+  const first = new Date(`${date.slice(0, 7)}-01T00:00:00Z`)
+  first.setUTCMonth(first.getUTCMonth() + amount)
+  const next = first.toISOString().slice(0, 10)
+  return isRecordingDate(next) ? next : date
+}
+
+export const recordingsOnDate = (records: DailyRecording[], date: string) =>
+  records.filter((record) => record.date === date)
+    .sort((a, b) => b.savedAt.localeCompare(a.savedAt))
+
+export const recordingCountsByDate = (records: DailyRecording[]) => {
+  const counts = new Map<string, number>()
+  records.forEach((record) => counts.set(record.date, (counts.get(record.date) ?? 0) + 1))
+  return counts
+}
+
 export const changeDailyRecordingDate = (records: DailyRecording[], id: string, date: string) => {
   if (!isRecordingDate(date)) throw new Error('올바른 운동 날짜를 선택해주세요.')
   const record = records.find((item) => item.id === id)
