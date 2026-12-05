@@ -1,6 +1,30 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, upsertDailyRecording, assignExerciseSlots, historyMemoFor, recordingCalendarDays, shiftRecordingMonth, recordingsOnDate, recordingCountsByDate } from './dailyRecording.ts'
+import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, formatDailyRecordings, upsertDailyRecording, assignExerciseSlots, historyMemoFor, recordingCalendarDays, shiftRecordingMonth, recordingsOnDate, recordingCountsByDate } from './dailyRecording.ts'
+
+test('copy scopes include all dates, one date or one session without leaking other records', () => {
+  const first = { id: 'a', date: '2026-12-03', savedAt: '2026-12-03T00:00:00Z', week: 'W1', day: 'Day 1', focus: '가슴', exercises: [{ name: '벤치', unit: 'kg', weights: ['75'], reps: ['10'], memo: '오전 메모' }] }
+  const second = { ...first, id: 'b', savedAt: '2026-12-03T10:00:00Z', exercises: [{ name: '컬', unit: 'lb', weights: ['20'], reps: ['12'], memo: '오후 메모' }] }
+  const third = { ...first, id: 'c', date: '2026-11-30', exercises: [{ name: '스쿼트', unit: 'kg', weights: ['100'], reps: ['8'] }] }
+  const records = [first, third, second]
+  const original = JSON.stringify(records)
+  const all = formatDailyRecordings(records)
+  assert.ok(all.indexOf('2026-12-03 (목)') < all.indexOf('2026-11-30 (월)'))
+  assert.match(all, /스쿼트 100kg x 8/)
+  const date = formatDailyRecordings(recordingsOnDate(records, '2026-12-03'))
+  assert.match(date, /벤치 75kg x 10/)
+  assert.match(date, /컬 20lb x 12/)
+  assert.match(date, /Memo: 오전 메모/)
+  assert.match(date, /Memo: 오후 메모/)
+  assert.doesNotMatch(date, /스쿼트|2026-11-30/)
+  assert.equal(date.match(/2026-12-03/g).length, 1)
+  const single = formatDailyRecordings([second])
+  assert.match(single, /2026-12-03 \(목\)\nW1 Day 1/)
+  assert.match(single, /Memo: 오후 메모/)
+  assert.doesNotMatch(single, /벤치|오전 메모|스쿼트/)
+  assert.equal(formatDailyRecordings([]), '')
+  assert.equal(JSON.stringify(records), original)
+})
 
 test('calendar aligns Sundays, covers leap days and six-row months', () => {
   const december = recordingCalendarDays('2026-12')

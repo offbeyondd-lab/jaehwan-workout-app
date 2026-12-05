@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
-import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, upsertDailyRecording, assignExerciseSlots, historyMemoFor, recordingCalendarDays, shiftRecordingMonth, recordingsOnDate, recordingCountsByDate } from './dailyRecording'
+import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, formatDailyRecordings, upsertDailyRecording, assignExerciseSlots, historyMemoFor, recordingCalendarDays, shiftRecordingMonth, recordingsOnDate, recordingCountsByDate } from './dailyRecording'
 import type { DailyRecording } from './dailyRecording'
 import { readJournal, writeJournal, journalBackups, parseJournalFile, mergeJournal } from './journalStorage'
 import { serializeRoutine, parseRoutineFile, addImportedRoutine, mergeRoutineMemo, syncRoutineTemplates } from './routineSharing'
@@ -309,6 +309,8 @@ function App() {
   const [dailyManageMessage, setDailyManageMessage] = useState(journalLoad.error)
   const [deletedDaily, setDeletedDaily] = useState<{ record: DailyRecording; history: HistoryEntry[] } | null>(null)
   const [dailyCopyMessage, setDailyCopyMessage] = useState('')
+  const [showDailyCopyOptions, setShowDailyCopyOptions] = useState(false)
+  const [dailyCopyFallback, setDailyCopyFallback] = useState('')
   const [historyExercise, setHistoryExercise] = useState<string | null>(null)
 
   // Day Focus & Selected Muscle Groups State
@@ -1553,15 +1555,21 @@ function App() {
     if (!isRecordingDate(date)) return
     setDailySelectedDate(date)
     setDailyEdit(null)
+    setDailyCopyMessage('')
+    setDailyCopyFallback('')
   }
-  const dailyRecordingText = dailyDates.map((date) => [
-    recordingDateLabel(date),
-    ...dailyRecordings.filter((record) => record.date === date).map((record) =>
-      `${record.week} ${record.day} · ${record.focus}\n${record.exercises.map(formatDailyExercise).join('\n')}`),
-  ].join('\n')).join('\n\n')
-  const copyDailyRecordings = async () => {
-    try { await navigator.clipboard.writeText(dailyRecordingText); setDailyCopyMessage('기록을 복사했습니다.') }
-    catch { setDailyCopyMessage('기록의 텍스트를 길게 눌러 복사해주세요.') }
+  const copyDailyRecordings = async (records: DailyRecording[], label: string) => {
+    if (!records.length) return
+    const text = formatDailyRecordings(records)
+    setDailyCopyMessage('')
+    setDailyCopyFallback('')
+    try {
+      await navigator.clipboard.writeText(text)
+      setDailyCopyMessage(`${label} ${records.length}개 기록을 복사했습니다.`)
+    } catch {
+      setDailyCopyFallback(text)
+      setDailyCopyMessage('자동 복사를 사용할 수 없습니다. 아래 텍스트를 길게 눌러 복사해주세요.')
+    }
   }
 
   // --- Day Main Muscle Chip Toggle Handler ---
@@ -1851,9 +1859,14 @@ function App() {
         <section className="daily-recording" aria-label="Daily Recording">
           <div className="daily-recording-header">
             <div><p className="eyebrow">운동 일지</p><h2>Daily Recording</h2></div>
-            <button onClick={() => void copyDailyRecordings()} disabled={!dailyRecordings.length}>전체 기록 복사</button>
+            <button aria-expanded={showDailyCopyOptions} aria-controls="daily-copy-options" onClick={() => setShowDailyCopyOptions((current) => !current)}>기록 복사</button>
             <button onClick={() => setActiveView('workout')}>운동 기록으로</button>
           </div>
+          {showDailyCopyOptions ? <div className="daily-copy-options" id="daily-copy-options" role="group" aria-label="기록 복사 범위">
+            <button disabled={!dailyRecordings.length} onClick={() => void copyDailyRecordings(dailyRecordings, '전체 기간')}>전체 복사 ({dailyRecordings.length}개)</button>
+            <button disabled={!selectedDailyRecords.length} onClick={() => void copyDailyRecordings(selectedDailyRecords, recordingDateLabel(dailySelectedDate))}>선택 날짜 복사 ({selectedDailyRecords.length}개)</button>
+            <p>선택 날짜: {recordingDateLabel(dailySelectedDate)} · 달력에서 복사할 날짜를 선택하세요.</p>
+          </div> : null}
           <section className="daily-calendar" aria-label="운동 기록 달력">
             <div className="daily-calendar-nav">
               <button aria-label="이전 달" disabled={dailyMonth === '0001-01'} onClick={() => selectDailyDate(shiftRecordingMonth(dailySelectedDate, -1))}>‹</button>
@@ -1903,18 +1916,23 @@ function App() {
             <button onClick={() => setJournalImport(null)}>취소</button>
           </div> : null}
           {dailyCopyMessage ? <p role="status">{dailyCopyMessage}</p> : null}
+          {dailyCopyFallback ? <textarea className="daily-copy-fallback" aria-label="복사할 운동 기록" readOnly value={dailyCopyFallback} onFocus={(event) => event.currentTarget.select()} /> : null}
           {dailyManageMessage || deletedDaily ? <div className="daily-manage-status">
             <p role="status">{dailyManageMessage}</p>
             {deletedDaily ? <button onClick={undoDeleteDailyRecording}>최근 삭제 되돌리기</button> : null}
           </div> : null}
             <article className="daily-date" aria-label="선택한 날짜의 운동 기록">
-              <h3>{recordingDateLabel(dailySelectedDate)} <small>· {selectedDailyRecords.length}개 기록</small></h3>
+              <div className="daily-date-heading">
+                <h3>{recordingDateLabel(dailySelectedDate)} <small>· {selectedDailyRecords.length}개 기록</small></h3>
+                <button disabled={!selectedDailyRecords.length} onClick={() => void copyDailyRecordings(selectedDailyRecords, recordingDateLabel(dailySelectedDate))}>이 날짜 복사</button>
+              </div>
               {!selectedDailyRecords.length ? <p className="daily-empty">{dailyRecordings.length ? '이 날짜에는 저장된 운동 기록이 없습니다. 표시된 날짜를 눌러 기록을 확인하세요.' : '운동 완료를 누르면 달력에 표시되고, 날짜를 눌러 기록을 볼 수 있습니다.'}</p> : null}
               {selectedDailyRecords.map((record) => (
                 <div className="daily-session" key={record.id}>
                   <div className="daily-session-header">
                     <p className="daily-session-title">{record.week} {record.day} · {record.focus}</p>
                     <div className="daily-session-actions">
+                      <button aria-label={`${record.date} ${record.week} ${record.day} 기록 복사`} onClick={() => void copyDailyRecordings([record], `${recordingDateLabel(record.date)} · ${record.week} ${record.day}`)}>복사</button>
                       <button aria-label={`${record.date} ${record.week} ${record.day} 날짜 수정`} onClick={() => { setDailyEdit({ id: record.id, date: record.date }); setDailyManageMessage('') }}>날짜 수정</button>
                       <button className="daily-delete" aria-label={`${record.date} ${record.week} ${record.day} 기록 삭제`} onClick={() => deleteDailyRecording(record)}>삭제</button>
                     </div>

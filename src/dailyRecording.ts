@@ -86,6 +86,12 @@ export const formatDailyExercise = (exercise: DailyExercise, index: number) => {
   return `${index + 1}. ${exercise.name} ${sets.length ? sets.join(', ') : '세트 기록 없음'} (${sets.length} set)${memo ? `\n   Memo: ${memo}` : ''}`
 }
 
+export const formatDailyRecordings = (records: DailyRecording[]) =>
+  [...new Set(records.map((record) => record.date))].sort((a, b) => b.localeCompare(a))
+    .map((date) => [recordingDateLabel(date), ...recordingsOnDate(records, date).map((record) =>
+      `${record.week} ${record.day} · ${record.focus}\n${record.exercises.map(formatDailyExercise).join('\n')}`,
+    )].join('\n')).join('\n\n')
+
 export const upsertDailyRecording = (records: DailyRecording[], entry: DailyRecording) =>
   [...records.filter((record) => record.id !== entry.id), structuredClone(entry)]
     .sort((a, b) => b.date.localeCompare(a.date) || b.savedAt.localeCompare(a.savedAt))
