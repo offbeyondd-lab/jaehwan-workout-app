@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { serializeRoutine, parseRoutineFile, addImportedRoutine } from './routineSharing.ts'
+import { serializeRoutine, parseRoutineFile, addImportedRoutine, mergeRoutineMemo, syncRoutineTemplates } from './routineSharing.ts'
 
 const routine = () => ({ id: 'source', name: '친구와 운동', createdAt: '2026.12.04', days: Array.from({ length: 7 }, (_, i) => ({
   focus: `운동 ${i + 1}`, muscles: ['가슴'], order: [1, 0], exercises: [
@@ -52,4 +52,51 @@ test('import adds a separate saved routine even with same source ID/name; existi
   assert.deepEqual(result[1], snapshot)
   assert.deepEqual(existing, snapshot)
   assert.throws(() => addImportedRoutine([existing], incoming, existing.id))
+})
+
+test('memo sharing is opt-in and preserves coaching instructions when enabled', () => {
+  const source = routine()
+  source.days[0].exercises[0].memo = '6~10회\nRIR 3 → 2 → 2. 가슴에 닿는 위치 일정하게.'
+  assert.equal(parseRoutineFile(serializeRoutine(source)).days[0].exercises[0].memo, undefined)
+  assert.equal(parseRoutineFile(serializeRoutine(source, true)).days[0].exercises[0].memo, source.days[0].exercises[0].memo)
+  assert.ok(source.days[0].exercises[0].memo)
+  source.days[0].exercises[0].memo = { invalid: true }
+  assert.throws(() => serializeRoutine(source, true))
+})
+
+test('applying routine notes preserves existing notes and does not duplicate repeated imports', () => {
+  const current = '기존 운동 메모'
+  const note = 'RIR 3 → 2'
+  assert.equal(mergeRoutineMemo(current, undefined), current)
+  assert.equal(mergeRoutineMemo(current, ''), current)
+  assert.equal(mergeRoutineMemo('', note), note)
+  const merged = mergeRoutineMemo(current, note)
+  assert.equal(merged, `${current}\n\n${note}`)
+  assert.equal(mergeRoutineMemo(merged, note), merged)
+})
+
+test('template sync adds missing exercises, only updates sets of matches and keeps maximum across days', () => {
+  const templates = [{id:'chest',name:'가슴',createdAt:'old',updatedAt:'old',exercises:[
+    {id:'bench',name:'벤치프레스',sets:4,oneRm:'120',includeInWorkout:false},
+    {id:'unrelated',name:'푸쉬업',sets:4},
+  ]}]
+  const before = structuredClone(templates)
+  const source = routine()
+  source.days[0].exercises[0].name = '바벨 벤치프레스'
+  source.days[0].exercises[1].sets = '2'
+  source.days[1].exercises[1].sets = '3'
+  source.days.slice(2).forEach((day) => { day.exercises = [] })
+  source.days[1].exercises.push({name:'바벨 로우',muscle:'등',sets:'3',weight:'80',unit:'kg'})
+  let sequence = 0
+  const next = syncRoutineTemplates(templates,source,'today',()=>`new-${++sequence}`)
+  assert.deepEqual(next[0].exercises[0], {...before[0].exercises[0],sets:3})
+  assert.deepEqual(next[0].exercises[1],before[0].exercises[1])
+  assert.equal(next[0].exercises.filter((ex)=>ex.name.includes('벤치')).length,1)
+  assert.equal(next[0].exercises.find((ex)=>ex.name==='프레스').sets,3)
+  assert.equal(next[1].name,'등')
+  assert.equal(next[1].exercises[0].name,'바벨 로우')
+  assert.deepEqual(syncRoutineTemplates(next,source,'today',()=>`new-${++sequence}`),next)
+  assert.deepEqual(templates,before)
+  assert.equal(source.days[0].exercises[1].sets,'2')
+  assert.equal(source.days[1].exercises[1].sets,'3')
 })

@@ -3,7 +3,7 @@ import './App.css'
 import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, upsertDailyRecording, assignExerciseSlots, historyMemoFor } from './dailyRecording'
 import type { DailyRecording } from './dailyRecording'
 import { readJournal, writeJournal, journalBackups, parseJournalFile, mergeJournal } from './journalStorage'
-import { serializeRoutine, parseRoutineFile, addImportedRoutine } from './routineSharing'
+import { serializeRoutine, parseRoutineFile, addImportedRoutine, mergeRoutineMemo, syncRoutineTemplates } from './routineSharing'
 import type { SavedRoutine } from './routineSharing'
 
 type Exercise = { name: string; muscle: string; sets: number; weight?: number; note?: string }
@@ -247,6 +247,8 @@ function App() {
   const [routineNameInput, setRoutineNameInput] = useState('')
   const [routineShareMessage, setRoutineShareMessage] = useState('')
   const [routineImport, setRoutineImport] = useState<SavedRoutine | null>(null)
+  const [shareRoutineMemos, setShareRoutineMemos] = useState(false)
+  const [routineApplyPreview, setRoutineApplyPreview] = useState<{ routine: SavedRoutine; week: string } | null>(null)
   const [exerciseUndoStack, setExerciseUndoStack] = useState<ExerciseUndoSnapshot[]>([])
   const [draggedExerciseIndex, setDraggedExerciseIndex] = useState<number | null>(null)
   const [draggedExerciseDayIndex, setDraggedExerciseDayIndex] = useState<number | null>(null)
@@ -625,13 +627,17 @@ function App() {
           sets: settings.sets,
           weight: settings.weight,
           setWeights: setWeightsFor(week, dayIndex, exerciseIndex),
-          unit: settings.unit
+          unit: settings.unit,
+          memo: memos[key] ?? ''
         }
       })
     }))
   })
 
   const applyRoutineToWeeks = (routine: SavedRoutine, targetWeeks: string[]) => {
+    const nextTemplates = syncRoutineTemplates(templates, routine, formatDate(), () => crypto.randomUUID())
+    const nextMemos = { ...memos }
+    const nextHiddenMemoFields = { ...hiddenMemoFields }
     const nextNames = { ...names }
     const nextExerciseMuscles = { ...exerciseMuscles }
     const nextOverrides = { ...overrides }
@@ -656,6 +662,10 @@ function App() {
             unit: routineExercise.unit
           }
           nextSetWeights[key] = routineExercise.setWeights ?? emptyReps().map(() => routineExercise.weight)
+          if (routineExercise.name.trim() && routineExercise.memo?.trim()) {
+            nextMemos[key] = mergeRoutineMemo(nextMemos[key] ?? '', routineExercise.memo)
+            nextHiddenMemoFields[key] = false
+          }
         })
         nextOrders[`${week}-${dayIndex}`] = [...routineDay.order]
       })
@@ -668,6 +678,9 @@ function App() {
     setExerciseOrders(nextOrders)
     setDayMuscles(nextDayMuscles)
     setDayFocuses(nextDayFocuses)
+    setMemos(nextMemos)
+    setHiddenMemoFields(nextHiddenMemoFields)
+    setTemplates(nextTemplates)
   }
 
   const saveCurrentRoutine = () => {
@@ -695,8 +708,7 @@ function App() {
 
   const applySelectedSavedRoutine = () => {
     const routine = savedRoutines.find((item) => item.id === selectedSavedRoutineId)
-    if (!routine || !window.confirm(`저장된 '${routine.name}' 루틴을 ${selectedWeek}에 적용합니다. 해당 주차의 운동 계획을 덮어씁니다. 계속할까요?`)) return
-    applyRoutineToWeeks(routine, [selectedWeek])
+    if (routine) setRoutineApplyPreview({ routine, week: selectedWeek })
   }
 
   const deleteSelectedSavedRoutine = () => {
@@ -711,7 +723,7 @@ function App() {
     if (!routine) return
     setRoutineShareMessage('')
     try {
-      const file = new File([serializeRoutine(routine)], `workout-routine-${recordingDate()}.json`, { type: 'application/json' })
+      const file = new File([serializeRoutine(routine, shareRoutineMemos)], `workout-routine-${recordingDate()}.json`, { type: 'application/json' })
       if (!downloadOnly && navigator.canShare?.({ files: [file] }) && navigator.share) {
         await navigator.share({ files: [file] })
       } else {
@@ -745,12 +757,14 @@ function App() {
     if (!routineImport) return
     const id = `routine-import-${crypto.randomUUID()}`
     const next = addImportedRoutine(savedRoutines, routineImport, id)
+    const nextTemplates = syncRoutineTemplates(templates, routineImport, formatDate(), () => crypto.randomUUID())
     // Import only into the routine library; applying to a WEEK remains a separate, confirmed action.
-    if (!persistAppData({ 'workout-saved-routines': next })) {
+    if (!persistAppData({ 'workout-saved-routines': next, 'workout-main-templates': nextTemplates })) {
       setRoutineShareMessage('저장하지 못했습니다. 저장 공간을 확인하고 다시 시도해주세요.')
       return
     }
     setSavedRoutines(next)
+    setTemplates(nextTemplates)
     setSelectedSavedRoutineId(id)
     setRoutineImport(null)
     setRoutineShareMessage(`'${routineImport.name}'을 추가했습니다. 적용할 WEEK를 선택한 뒤 위의 불러오기를 누르세요.`)
@@ -2192,9 +2206,20 @@ function App() {
               <button type="button" disabled={!selectedSavedRoutineId} onClick={() => void exportSelectedRoutine()}>선택 루틴 공유</button>
               <button type="button" disabled={!selectedSavedRoutineId} onClick={() => void exportSelectedRoutine(true)}>파일로 저장</button>
               <label>루틴 파일 가져오기<input type="file" accept=".json,application/json" aria-label="루틴 파일 가져오기" onChange={(event) => void importRoutineFile(event)} /></label>
-              <p>현재 WEEK를 이름을 붙여 루틴 저장한 뒤 공유하세요. 7일치 운동·순서·목표 세트·설정 중량이 포함됩니다. 운동 일지와 메모는 포함되지 않습니다.</p>
+              <label className="routine-memo-option"><input type="checkbox" checked={shareRoutineMemos} onChange={(event) => setShareRoutineMemos(event.target.checked)} />메모 포함하여 공유</label>
+              <p>현재 WEEK를 이름을 붙여 루틴 저장한 뒤 공유하세요. 7일치 운동·순서·목표 세트·설정 중량이 포함됩니다. 메모는 선택 시 포함되며, 운동 일지는 제외됩니다.</p>
             </div>
             {routineShareMessage && <p className="routine-share-status" role="status">{routineShareMessage}</p>}
+            {routineApplyPreview && <section className="routine-import-preview" role="region" aria-label="루틴 적용 확인">
+              <h3>{routineApplyPreview.routine.name} → {routineApplyPreview.week}</h3>
+              <p>해당 WEEK의 Day 1~7 운동 계획과 설정 중량을 바꿉니다. 반복수·완료 기록·Daily Recording은 유지하며, 루틴 메모는 기존 메모에 추가합니다. Main Workout Setting에는 없는 운동을 추가하고, 있는 운동은 세트 수만 맞춥니다.</p>
+              <button type="button" onClick={() => {
+                applyRoutineToWeeks(routineApplyPreview.routine, [routineApplyPreview.week])
+                setRoutineShareMessage(`${routineApplyPreview.week}에 '${routineApplyPreview.routine.name}'을 적용했습니다.`)
+                setRoutineApplyPreview(null)
+              }}>이 WEEK에 적용</button>
+              <button type="button" onClick={() => setRoutineApplyPreview(null)}>적용 취소</button>
+            </section>}
             {routineImport && <section className="routine-import-preview" aria-label="가져올 루틴 확인">
               <h3>{routineImport.name} · 7일 루틴</h3>
               <div>{routineImport.days.map((routineDay, dayIndex) => <section key={dayIndex}>
@@ -2203,10 +2228,11 @@ function App() {
                   const exercise = routineDay.exercises[index]
                   return <li key={index}>{exercise.name} · {exercise.sets || '-'}세트 · 기준 {exercise.weight ? `${exercise.weight}${exercise.unit}` : '중량 미설정'}
                     {exercise.setWeights?.some((weight) => weight.trim()) && <span> · {exercise.setWeights.map((weight, setIndex) => `S${setIndex + 1} ${weight ? `${weight}${exercise.unit}` : '-'}`).join(', ')}</span>}
+                    {exercise.memo && <p className="routine-exercise-memo">{exercise.memo}</p>}
                   </li>
                 })}</ol>
               </section>)}</div>
-              <p>저장한 루틴 목록에 추가됩니다. 현재 운동 계획에 적용하려면 추가 후 ‘불러오기’를 누르세요.</p>
+              <p>저장한 루틴 목록에 추가됩니다. Main Workout Setting에도 없는 운동을 추가하고, 기존 운동은 세트 수만 변경합니다. 요일별 세트가 다르면 공통 설정에는 큰 값을 사용합니다. 현재 운동 계획에 적용하려면 추가 후 ‘불러오기’를 누르세요.</p>
               <button type="button" onClick={confirmRoutineImport}>저장한 루틴에 추가</button>
               <button type="button" onClick={() => { setRoutineImport(null); setRoutineShareMessage('') }}>취소</button>
             </section>}

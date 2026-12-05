@@ -548,3 +548,6 @@ footer { display: flex; justify-content: space-between; border-top: 1px solid va
 .routine-import-preview ol { padding-left: 24px; }
 .routine-import-preview li, .routine-import-preview p { font-size: 13px; line-height: 1.7; }
 .routine-import-preview button { margin: 8px 8px 0 0; }
+.routine-share-controls .routine-memo-option { border: 0; background: transparent; gap: 8px; }
+.routine-share-controls .routine-memo-option input { position: static; width: 20px; height: 20px; opacity: 1; accent-color: #6870ff; }
+.routine-exercise-memo { white-space: pre-wrap; color: var(--muted); margin: 6px 0 12px; }
