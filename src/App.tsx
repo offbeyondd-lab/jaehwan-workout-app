@@ -1,3 +1,5 @@
+import { blankProgram, switchProgram } from './newProgram'
+import type { ProgramArchive } from './newProgram'
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
 import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, formatDailyRecordings, upsertDailyRecording, assignExerciseSlots, historyMemoFor, recordingCalendarDays, shiftRecordingMonth, recordingsOnDate, recordingCountsByDate } from './dailyRecording'
@@ -247,7 +249,7 @@ function App() {
   const [brandMessage, setBrandMessage] = useState('')
   const [programs, setPrograms] = useState<Record<string, ProgramInfo>>(() => readStorage('workout-program-info', {}))
   const [programDraft, setProgramDraft] = useState<ProgramInfo | null>(null)
-  const [routineDuration, setRoutineDuration] = useState('12')
+  const [routineDuration, setRoutineDuration] = useState(() => String(programs[selectedWeek]?.durationWeeks ?? 12))
   const [routineTargetWeeks, setRoutineTargetWeeks] = useState<string[]>([])
   const [showRoutineWeekPicker, setShowRoutineWeekPicker] = useState(false)
   const [selectedDay, setSelectedDay] = useState(() => readStorage('workout-selected-day', 0))
@@ -257,6 +259,12 @@ function App() {
   const availableSavedRoutines = savedRoutines.some((routine) => routine.id === builtInCoachingRoutine.id)
     ? savedRoutines : [builtInCoachingRoutine, ...savedRoutines]
   const [selectedSavedRoutineId, setSelectedSavedRoutineId] = useState('')
+  const [showNewProgram, setShowNewProgram] = useState(false)
+  const [newProgramName, setNewProgramName] = useState('')
+  const [newProgramDuration, setNewProgramDuration] = useState('12')
+  const [programActionError, setProgramActionError] = useState('')
+  const [programArchives] = useState<ProgramArchive[]>(() => readStorage('workout-program-archives', []))
+  const [archiveId, setArchiveId] = useState('')
   const [routineNameInput, setRoutineNameInput] = useState('')
   const [routineShareMessage, setRoutineShareMessage] = useState('')
   const [routineImport, setRoutineImport] = useState<SavedRoutine | null>(null)
@@ -744,6 +752,16 @@ function App() {
     setMemos(nextMemos)
     setHiddenMemoFields(nextHiddenMemoFields)
     setTemplates(nextTemplates)
+  }
+
+  const changeProgramWorkspace = (next: Record<string, unknown>) => {
+    try {
+      const label = `${currentProgram?.name ?? matchedRoutine?.name ?? '기존 프로그램'} · ${new Date().toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })}`
+      switchProgram(localStorage, getSavedValues(), next, programArchives, crypto.randomUUID(), label)
+      window.location.reload()
+    } catch {
+      setProgramActionError('프로그램을 전환하지 못했습니다. 저장 공간을 확인해주세요. 기존 작업은 프로그램 보관함에서 복원할 수 있습니다.')
+    }
   }
 
   const saveCurrentRoutine = () => {
@@ -2284,6 +2302,25 @@ function App() {
               <span className="eyebrow">WEEK ROUTINES</span>
               <strong>{selectedWeek} 루틴 · 7일 / {savedWeekExerciseCount}종목</strong>
             </div>
+            <div className="new-program-controls">
+              <button type="button" onClick={() => { setShowNewProgram(!showNewProgram); setProgramActionError('') }}>+ 새 프로그램</button>
+            </div>
+            {showNewProgram ? <form className="settings-inline" aria-label="새 프로그램 만들기" onSubmit={(event) => {
+              event.preventDefault()
+              changeProgramWorkspace(blankProgram(newProgramName, Number(newProgramDuration), weeks, workoutDays.map(day => day.exercises.length)))
+            }}>
+              <p>현재 프로그램 전체를 자동 보관하고, W1~W12의 운동·중량·횟수·메모·완료 표시를 비운 뒤 W1부터 시작합니다. Daily Recording, History, Main Workout Setting, 저장된 루틴은 유지됩니다.</p>
+              <label>새 프로그램 이름<input maxLength={40} value={newProgramName} onChange={event => setNewProgramName(event.target.value)} required /></label>
+              <label>새 프로그램 기간 (주)<input type="number" min={1} max={12} step={1} value={newProgramDuration} onChange={event => setNewProgramDuration(event.target.value)} required /></label>
+              <button type="submit" disabled={!newProgramName.trim() || !Number.isInteger(Number(newProgramDuration)) || Number(newProgramDuration) < 1 || Number(newProgramDuration) > 12}>보관하고 새로 시작</button>
+              <button type="button" onClick={() => setShowNewProgram(false)}>취소</button>
+            </form> : null}
+            {programArchives.length > 0 ? <details className="program-archives"><summary>이전 프로그램 보관함 ({programArchives.length})</summary>
+              <p>운동 구성과 입력값을 복원합니다. 현재 작업도 자동 보관되며 운동 일지와 History는 유지됩니다.</p>
+              <label>보관한 프로그램<select value={archiveId} onChange={event => setArchiveId(event.target.value)}><option value="">프로그램 선택</option>{[...programArchives].reverse().map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+              <button disabled={!archiveId} onClick={() => { const archive = programArchives.find(item => item.id === archiveId); if (archive) changeProgramWorkspace(archive.values) }}>선택 프로그램 복원</button>
+            </details> : null}
+            {programActionError ? <p role="alert">{programActionError}</p> : null}
             <div className="routine-target-controls">
               <details
                 className="routine-week-picker"
