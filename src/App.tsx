@@ -3,11 +3,13 @@ import './App.css'
 import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, formatDailyRecordings, upsertDailyRecording, assignExerciseSlots, historyMemoFor, recordingCalendarDays, shiftRecordingMonth, recordingsOnDate, recordingCountsByDate } from './dailyRecording'
 import type { DailyRecording } from './dailyRecording'
 import { readJournal, writeJournal, journalBackups, parseJournalFile, mergeJournal } from './journalStorage'
-import { serializeRoutine, parseRoutineFile, addImportedRoutine, mergeRoutineMemo, syncRoutineTemplates } from './routineSharing'
+import { serializeRoutine, parseRoutineFile, addImportedRoutine, mergeRoutineMemo, syncRoutineTemplates, exerciseIdentity } from './routineSharing'
 import type { SavedRoutine } from './routineSharing'
 import coachingProgram from './gptCoachingProgram.json'
 
 const builtInCoachingRoutine = parseRoutineFile(JSON.stringify(coachingProgram))
+builtInCoachingRoutine.durationWeeks = 12
+type ProgramInfo = { name: string; durationWeeks: number; startWeek: number }
 
 type Exercise = { name: string; muscle: string; sets: number; weight?: number; note?: string }
 type WorkoutDay = { title: string; focus: string; exercises: Exercise[] }
@@ -240,6 +242,12 @@ const templateStartWeight = (exercise: Pick<TemplateExercise, 'name' | 'oneRm'>)
 function App() {
   const [activeView, setActiveView] = useState<'workout' | 'summary' | 'template' | 'daily'>(() => readStorage('workout-active-view', 'workout'))
   const [selectedWeek, setSelectedWeek] = useState(() => readStorage('workout-selected-week', 'W1'))
+  const [appName, setAppName] = useState<string>(() => readStorage('workout-app-name', 'LJH TRAINING LOG'))
+  const [nameDraft, setNameDraft] = useState<string | null>(null)
+  const [brandMessage, setBrandMessage] = useState('')
+  const [programs, setPrograms] = useState<Record<string, ProgramInfo>>(() => readStorage('workout-program-info', {}))
+  const [programDraft, setProgramDraft] = useState<ProgramInfo | null>(null)
+  const [routineDuration, setRoutineDuration] = useState('12')
   const [routineTargetWeeks, setRoutineTargetWeeks] = useState<string[]>([])
   const [showRoutineWeekPicker, setShowRoutineWeekPicker] = useState(false)
   const [selectedDay, setSelectedDay] = useState(() => readStorage('workout-selected-day', 0))
@@ -421,7 +429,7 @@ function App() {
 
   const getHistoryForExercise = (exerciseName: string | null, includeAllWeeks = false) => {
     if (!exerciseName || !exerciseName.trim()) return []
-    const targetName = exerciseName.trim().toLowerCase()
+    const targetName = exerciseIdentity(exerciseName)
     const map = new Map<string, HistoryEntry>()
     const currentWeekNum = parseInt(selectedWeek.replace(/\D/g, ''), 10) || 0
 
@@ -430,7 +438,7 @@ function App() {
         wDay.exercises.forEach((ex, exIdx) => {
           const k = keyFor(w, dayIdx, exIdx)
           const name = (names[k] ?? ex.name ?? '').trim()
-          if (name.toLowerCase() === targetName) {
+          if (exerciseIdentity(name) === targetName) {
             const repsArr = recordsFor(w, dayIdx, exIdx)
             const settings = settingsFor(ex, w, dayIdx, exIdx)
             const perSetWeights = setWeightsFor(w, dayIdx, exIdx)
@@ -460,7 +468,7 @@ function App() {
 
     const savedHistoryKeys = new Set<string>()
     history.forEach((entry) => {
-      if (entry.name && entry.name.trim().toLowerCase() === targetName) {
+      if (entry.name && exerciseIdentity(entry.name) === targetName) {
         const entryKey = `${entry.week}-${entry.day}`
         if (savedHistoryKeys.has(entryKey)) return
         const existing = map.get(entryKey)
@@ -490,7 +498,7 @@ function App() {
         workoutDay.exercises.forEach((exercise, exerciseIndex) => {
           const key = keyFor(week, dayIndex, exerciseIndex)
           const name = (names[key] ?? exercise.name).trim()
-          if (name.toLowerCase() !== historyExercise.trim().toLowerCase()) return
+          if (exerciseIdentity(name) !== exerciseIdentity(historyExercise)) return
 
           const occurrenceKey = `${week}-${workoutDay.title}`
           seenWeekDays.add(occurrenceKey)
@@ -572,6 +580,8 @@ function App() {
   const isAllCompleted = configuredCount > 0 && configuredIndices.every((index) => !!completed[currentKey(index)])
 
   const getSavedValues = (): Record<string, unknown> => ({
+      'workout-app-name': appName,
+      'workout-program-info': programs,
       'workout-reps': reps,
       'workout-set-weights': setWeights,
       'workout-overrides': overrides,
@@ -616,11 +626,24 @@ function App() {
 
   useEffect(() => {
     persistAppData(getSavedValues())
-  }, [reps, setWeights, overrides, names, exerciseMuscles, memos, hiddenMemoFields, completed, history, dailyRecordings, templates, dayMuscles, dayFocuses, exerciseOrders, visibleEmptySlots, savedRoutines, activeView, selectedWeek, selectedDay, applyToAllWeeks])
+  }, [reps, setWeights, overrides, names, exerciseMuscles, memos, hiddenMemoFields, completed, history, dailyRecordings, templates, dayMuscles, dayFocuses, exerciseOrders, visibleEmptySlots, savedRoutines, activeView, selectedWeek, selectedDay, applyToAllWeeks, appName, programs])
+
+  const saveBrandName = () => {
+    const value = nameDraft?.trim()
+    if (!value) return
+    if (!persistAppData({ ...getSavedValues(), 'workout-app-name': value })) {
+      setBrandMessage('이름을 저장하지 못했습니다. 다시 시도해주세요.')
+      return
+    }
+    setAppName(value)
+    setNameDraft(null)
+    setBrandMessage('이름을 저장했습니다.')
+  }
 
   const buildRoutineForWeek = (week: string, name: string): SavedRoutine => ({
     id: `routine-${Date.now()}`,
     name,
+    durationWeeks: programs[week]?.durationWeeks ?? Number(routineDuration),
     createdAt: formatDate(),
     days: workoutDays.map((workoutDay, dayIndex) => ({
       focus: dayFocuses[dayIndex] ?? workoutDay.focus,
@@ -642,7 +665,39 @@ function App() {
     }))
   })
 
+  // Register existing/custom plans too, without rewriting manually chosen template sets.
+  // This only adds missing catalog entries; journal and history snapshots stay untouched.
+  useEffect(() => {
+    if (activeExercisePickerKey || composingExerciseKey) return
+    const allPlans = { ...buildRoutineForWeek(selectedWeek, '현재 프로그램'),
+      days: weeks.flatMap((week) => buildRoutineForWeek(week, week).days) }
+    const next = syncRoutineTemplates(templates, allPlans, formatDate(), () => crypto.randomUUID(), false)
+    if (JSON.stringify(next) !== JSON.stringify(templates)) setTemplates(next)
+  }, [names, exerciseMuscles, overrides, templates, activeExercisePickerKey, composingExerciseKey])
+
+  const currentPlan = buildRoutineForWeek(selectedWeek, '')
+  const matchedRoutine = availableSavedRoutines.find((routine) => routine.days.every((routineDay, dayIndex) =>
+    routineDay.exercises.every((exercise, index) => {
+      const current = currentPlan.days[dayIndex]?.exercises[index]
+      return current && exerciseIdentity(current.name) === exerciseIdentity(exercise.name) && (!exercise.name.trim() || current.sets === exercise.sets)
+    })))
+  const currentProgram = programs[selectedWeek]
+  const programWeek = currentProgram ? Number(selectedWeek.slice(1)) - currentProgram.startWeek + 1 : 0
+  const validProgramDraft = programDraft && programDraft.name.trim() && Number.isInteger(programDraft.durationWeeks)
+    && programDraft.durationWeeks >= 1 && programDraft.durationWeeks <= 12 && Number.isInteger(programDraft.startWeek)
+    && programDraft.startWeek >= 1 && programDraft.startWeek <= Number(selectedWeek.slice(1))
+
+  const saveProgramInfo = () => {
+    if (!validProgramDraft || !programDraft) return
+    const next = { ...programs, [selectedWeek]: { ...programDraft, name: programDraft.name.trim() } }
+    if (!persistAppData({ ...getSavedValues(), 'workout-program-info': next })) return
+    setPrograms(next)
+    setProgramDraft(null)
+  }
+
   const applyRoutineToWeeks = (routine: SavedRoutine, targetWeeks: string[]) => {
+    const info = { name: routine.name, durationWeeks: routine.durationWeeks ?? 12, startWeek: Math.min(...targetWeeks.map((week) => Number(week.slice(1)))) }
+    setPrograms((current) => ({ ...current, ...Object.fromEntries(targetWeeks.map((week) => [week, info])) }))
     const nextTemplates = syncRoutineTemplates(templates, routine, formatDate(), () => crypto.randomUUID())
     const nextMemos = { ...memos }
     const nextHiddenMemoFields = { ...hiddenMemoFields }
@@ -695,6 +750,7 @@ function App() {
     const name = routineNameInput.trim()
     if (!name) return
     const routine = buildRoutineForWeek(selectedWeek, name)
+    routine.durationWeeks = Number(routineDuration)
     setSavedRoutines((current) => [routine, ...current])
     setSelectedSavedRoutineId(routine.id)
     setRoutineNameInput('')
@@ -704,7 +760,9 @@ function App() {
     if (routineTargetWeeks.length === 0) return
     const targetLabel = [...routineTargetWeeks].sort((a, b) => weeks.indexOf(a) - weeks.indexOf(b)).join(', ')
     if (!window.confirm(`${selectedWeek} 루틴을 ${targetLabel}에 적용합니다. 선택한 주차의 운동 계획만 바뀌고 반복수와 완료 기록은 유지됩니다. 계속할까요?`)) return
-    applyRoutineToWeeks(buildRoutineForWeek(selectedWeek, `${selectedWeek} 루틴`), routineTargetWeeks)
+    const copiedRoutine = buildRoutineForWeek(selectedWeek, programs[selectedWeek]?.name ?? `${selectedWeek} 루틴`)
+    applyRoutineToWeeks(copiedRoutine, routineTargetWeeks)
+    if (programs[selectedWeek]) setPrograms((current) => ({ ...current, ...Object.fromEntries(routineTargetWeeks.map((week) => [week, programs[selectedWeek]])) }))
     setShowRoutineWeekPicker(false)
   }
 
@@ -1810,9 +1868,12 @@ function App() {
   return (
     <main className="app-shell">
       <header className="topbar">
+        <div className="brand-controls">
         <button type="button" className="brand-mark" aria-label="홈: 운동 기록 화면" onClick={() => setActiveView('workout')}>
-          LJH <span>TRAINING LOG</span>
+          {appName}
         </button>
+        <button type="button" className="brand-edit" aria-label="앱 이름 수정" onClick={() => { setNameDraft(appName); setBrandMessage('') }}>✎</button>
+        </div>
         <div className="topbar-actions">
           <span className={`save-status ${saveStatus}`} role="status">
             {saveStatus === 'saved' ? '저장됨' : '저장 오류'}
@@ -1826,6 +1887,12 @@ function App() {
           <div className="topbar-meta"><span className="status-dot" /> 점심 운동 기록</div>
         </div>
       </header>
+      {nameDraft !== null ? <form className="settings-inline" aria-label="앱 이름 편집" onSubmit={(event) => { event.preventDefault(); saveBrandName() }}>
+        <label>앱 이름<input autoFocus aria-label="앱 이름" maxLength={40} value={nameDraft} onChange={(event) => setNameDraft(event.target.value)} /></label>
+        <button disabled={!nameDraft.trim()} type="submit">이름 저장</button>
+        <button type="button" onClick={() => setNameDraft(null)}>취소</button>
+      </form> : null}
+      {brandMessage ? <p role="status">{brandMessage}</p> : null}
 
       <section className="intro">
         <div className="week-selector">
@@ -1848,12 +1915,29 @@ function App() {
             aria-label="운동 주차 선택"
             className={activeView === 'workout' ? 'week-select active' : 'week-select'}
             value={selectedWeek}
-            onChange={(event) => { setSelectedWeek(event.target.value); setActiveView('workout') }}
+            onChange={(event) => { setSelectedWeek(event.target.value); setProgramDraft(null); setActiveView('workout') }}
           >
             {weeks.map((week) => <option key={week} value={week}>{week}</option>)}
           </select>
         </div>
       </section>
+
+      <section className="program-banner" aria-label="사용 중인 프로그램">
+        <div><small>{selectedWeek} · 사용 중인 루틴</small>
+          <strong>{currentProgram?.name ?? matchedRoutine?.name ?? '루틴 정보 미설정'}</strong>
+          <p>{currentProgram ? `총 ${currentProgram.durationWeeks}주 · ${programWeek > currentProgram.durationWeeks ? '설정 기간 이후' : `현재 ${programWeek}주차`}` : matchedRoutine?.durationWeeks ? `총 ${matchedRoutine.durationWeeks}주 · 시작 주차를 설정해주세요` : '프로그램 이름과 기간을 설정해주세요'}</p>
+          <small>루틴을 불러온 뒤 수정한 운동도 포함됩니다.</small>
+        </div>
+        <button onClick={() => setProgramDraft(currentProgram ?? { name: matchedRoutine?.name ?? '', durationWeeks: matchedRoutine?.durationWeeks ?? 12, startWeek: Number(selectedWeek.slice(1)) })}>루틴 정보 설정</button>
+      </section>
+      {programDraft ? <form className="settings-inline" aria-label="프로그램 정보 편집" onSubmit={(event) => { event.preventDefault(); saveProgramInfo() }}>
+        <label>루틴 이름<input maxLength={100} value={programDraft.name} onChange={(event) => setProgramDraft({ ...programDraft, name: event.target.value })} /></label>
+        <label>전체 기간 (주)<input type="number" min={1} max={12} value={programDraft.durationWeeks} onChange={(event) => setProgramDraft({ ...programDraft, durationWeeks: Number(event.target.value) })} /></label>
+        <label>시작 WEEK<select value={programDraft.startWeek} onChange={(event) => setProgramDraft({ ...programDraft, startWeek: Number(event.target.value) })}>{weeks.slice(0, Number(selectedWeek.slice(1))).map((week) => <option key={week} value={Number(week.slice(1))}>{week}</option>)}</select></label>
+        <p>선택한 {selectedWeek}의 표시 정보를 저장합니다. 운동 계획과 기록은 그대로 유지됩니다.</p>
+        <button type="submit" disabled={!validProgramDraft}>정보 저장</button>
+        <button type="button" onClick={() => setProgramDraft(null)}>취소</button>
+      </form> : null}
 
       {activeView === 'daily' ? (
         <section className="daily-recording" aria-label="Daily Recording">
@@ -2245,6 +2329,7 @@ function App() {
               </details>
             </div>
             <form className="routine-save-form" onSubmit={(event) => { event.preventDefault(); saveCurrentRoutine() }}>
+              <label className="routine-duration">전체 기간 (주)<input aria-label="저장할 루틴 전체 기간" type="number" min={1} max={12} value={routineDuration} onChange={(event) => setRoutineDuration(event.target.value)} /></label>
               <input
                 aria-label="저장할 루틴 이름"
                 type="text"
@@ -2253,7 +2338,7 @@ function App() {
                 value={routineNameInput}
                 onChange={(event) => setRoutineNameInput(event.target.value)}
               />
-              <button type="submit" className="routine-save-btn" disabled={!routineNameInput.trim()}>
+              <button type="submit" className="routine-save-btn" disabled={!routineNameInput.trim() || !Number.isInteger(Number(routineDuration)) || Number(routineDuration) < 1 || Number(routineDuration) > 12}>
                 루틴 저장
               </button>
             </form>
@@ -2282,8 +2367,9 @@ function App() {
             {routineShareMessage && <p className="routine-share-status" role="status">{routineShareMessage}</p>}
             {routineApplyPreview && <section className="routine-import-preview" role="region" aria-label="루틴 적용 확인">
               <h3>{routineApplyPreview.routine.name} → {routineApplyPreview.week}</h3>
+              <label className="routine-duration">프로그램 전체 기간 (주)<input aria-label="불러올 프로그램 기간" type="number" min={1} max={12} value={routineApplyPreview.routine.durationWeeks ?? 12} onChange={(event) => setRoutineApplyPreview({ ...routineApplyPreview, routine: { ...routineApplyPreview.routine, durationWeeks: Number(event.target.value) } })} /></label>
               <p>해당 WEEK의 Day 1~7 운동 계획과 설정 중량을 바꿉니다. 반복수·완료 기록·Daily Recording은 유지하며, 루틴 메모는 기존 메모에 추가합니다. Main Workout Setting에는 없는 운동을 추가하고, 있는 운동은 세트 수만 맞춥니다.</p>
-              <button type="button" onClick={() => {
+              <button type="button" disabled={!Number.isInteger(routineApplyPreview.routine.durationWeeks ?? 12) || (routineApplyPreview.routine.durationWeeks ?? 12) < 1 || (routineApplyPreview.routine.durationWeeks ?? 12) > 12} onClick={() => {
                 applyRoutineToWeeks(routineApplyPreview.routine, [routineApplyPreview.week])
                 setRoutineShareMessage(`${routineApplyPreview.week}에 '${routineApplyPreview.routine.name}'을 적용했습니다.`)
                 setRoutineApplyPreview(null)

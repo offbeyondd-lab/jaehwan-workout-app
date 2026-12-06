@@ -4,6 +4,7 @@ export type SavedRoutine = {
   id: string
   name: string
   createdAt: string
+  durationWeeks?: number
   days: Array<{ focus: string; muscles: string[]; order: number[]; exercises: SavedRoutineExercise[] }>
 }
 
@@ -22,8 +23,10 @@ export const cleanRoutine = (value: unknown): SavedRoutine => {
   const item = object(value)
   const name = text(item.name, 100).trim()
   if (!name || !Array.isArray(item.days) || item.days.length !== 7) throw invalid()
+  if (item.durationWeeks !== undefined && (!Number.isInteger(item.durationWeeks) || Number(item.durationWeeks) < 1 || Number(item.durationWeeks) > 12)) throw invalid()
   return {
     id: text(item.id), name, createdAt: text(item.createdAt, 40),
+    ...(item.durationWeeks === undefined ? {} : { durationWeeks: Number(item.durationWeeks) }),
     days: item.days.map((value) => {
       const day = object(value)
       if (!Array.isArray(day.muscles) || day.muscles.length > 30 || !Array.isArray(day.exercises) || day.exercises.length > 15 || !Array.isArray(day.order)) throw invalid()
@@ -69,7 +72,7 @@ export const addImportedRoutine = (current: SavedRoutine[], incoming: SavedRouti
 }
 
 type RoutineTemplate = { id: string; name: string; createdAt: string; updatedAt: string; exercises: Array<{ id: string; name: string; sets: number; oneRm?: string; includeInWorkout?: boolean }> }
-const exerciseIdentity = (name: string) => {
+export const exerciseIdentity = (name: string) => {
   const normalized = name.replace(/\s+/g, '').toLowerCase()
   const aliases: Record<string, string> = {
     바벨벤치프레스: '벤치프레스', 바벨스쿼트: '스쿼트', 케이블랫풀다운: '랫풀다운', 케이블렛풀다운: '랫풀다운', 렛풀다운: '랫풀다운',
@@ -79,11 +82,11 @@ const exerciseIdentity = (name: string) => {
   return aliases[normalized] ?? normalized
 }
 
-export const syncRoutineTemplates = (current: RoutineTemplate[], routine: SavedRoutine, date: string, makeId: () => string): RoutineTemplate[] => {
+export const syncRoutineTemplates = (current: RoutineTemplate[], routine: SavedRoutine, date: string, makeId: () => string, updateExisting = true): RoutineTemplate[] => {
   const next = current.map((template) => ({ ...template, exercises: template.exercises.map((exercise) => ({ ...exercise })) }))
   const planned = new Map<string, SavedRoutineExercise>()
   for (const day of routine.days) for (const exercise of day.exercises) {
-    if (!exercise.name.trim() || !Number.isInteger(Number(exercise.sets)) || Number(exercise.sets) <= 0) continue
+    if (!exercise.name.trim()) continue
     const identity = exerciseIdentity(exercise.name)
     const previous = planned.get(identity)
     if (!previous || Number(exercise.sets) > Number(previous.sets)) planned.set(identity, exercise)
@@ -93,7 +96,7 @@ export const syncRoutineTemplates = (current: RoutineTemplate[], routine: SavedR
     for (const template of next) for (const existing of template.exercises) {
       if (exerciseIdentity(existing.name) !== identity) continue
       found = true
-      if (existing.sets !== Number(exercise.sets)) {
+      if (updateExisting && Number(exercise.sets) > 0 && existing.sets !== Number(exercise.sets)) {
         existing.sets = Number(exercise.sets)
         template.updatedAt = date
       }
@@ -105,7 +108,7 @@ export const syncRoutineTemplates = (current: RoutineTemplate[], routine: SavedR
       template = { id: makeId(), name: muscle, createdAt: date, updatedAt: date, exercises: [] }
       next.push(template)
     }
-    template.exercises.push({ id: makeId(), name: exercise.name, sets: Number(exercise.sets) })
+    template.exercises.push({ id: makeId(), name: exercise.name, sets: Number(exercise.sets) > 0 ? Number(exercise.sets) : 3 })
     template.updatedAt = date
   }
   return next

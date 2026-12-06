@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { serializeRoutine, parseRoutineFile, addImportedRoutine, mergeRoutineMemo, syncRoutineTemplates } from './routineSharing.ts'
+import { serializeRoutine, parseRoutineFile, addImportedRoutine, mergeRoutineMemo, syncRoutineTemplates, exerciseIdentity } from './routineSharing.ts'
 
 const routine = () => ({ id: 'source', name: '친구와 운동', createdAt: '2026.12.04', days: Array.from({ length: 7 }, (_, i) => ({
   focus: `운동 ${i + 1}`, muscles: ['가슴'], order: [1, 0], exercises: [
@@ -99,4 +99,32 @@ test('template sync adds missing exercises, only updates sets of matches and kee
   assert.deepEqual(templates,before)
   assert.equal(source.days[0].exercises[1].sets,'2')
   assert.equal(source.days[1].exercises[1].sets,'3')
+})
+
+test('program duration survives sharing and rejects invalid periods', () => {
+  const source = routine()
+  source.durationWeeks = 8
+  assert.equal(parseRoutineFile(serializeRoutine(source)).durationWeeks, 8)
+  assert.equal(parseRoutineFile(serializeRoutine(routine())).durationWeeks, undefined)
+  for (const value of [0, 13, 2.5]) {
+    source.durationWeeks = value
+    assert.throws(() => serializeRoutine(source))
+  }
+})
+
+test('background registry sync preserves existing settings and adds manual exercises idempotently', () => {
+  const existing = [{ id:'chest', name:'가슴', createdAt:'old', updatedAt:'old', exercises:[{id:'bench',name:'벤치프레스',sets:5,oneRm:'120'}] }]
+  const snapshot = structuredClone(existing)
+  const source = routine()
+  source.days[0].exercises[0].name = '바벨 벤치프레스'
+  source.days[0].exercises.push({name:'새 운동',muscle:'등',sets:'',weight:'',unit:'kg'})
+  let id=0
+  const next=syncRoutineTemplates(existing,source,'today',()=>`id-${++id}`,false)
+  assert.deepEqual(next[0].exercises[0],snapshot[0].exercises[0])
+  assert.equal(next.flatMap(t=>t.exercises).filter(e=>exerciseIdentity(e.name)==='벤치프레스').length,1)
+  assert.equal(next.find(t=>t.name==='등').exercises[0].sets,3)
+  assert.deepEqual(syncRoutineTemplates(next,source,'tomorrow',()=>`id-${++id}`,false),next)
+  assert.deepEqual(existing,snapshot)
+  assert.equal(exerciseIdentity('케이블 렛풀다운'),exerciseIdentity('랫풀다운'))
+  assert.notEqual(exerciseIdentity('인클라인 덤벨 프레스'),exerciseIdentity('벤치프레스'))
 })
