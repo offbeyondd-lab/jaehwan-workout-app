@@ -1,4 +1,4 @@
-export type RoutineUnit = 'kg' | 'lb' | '칸' | '장'
+export type RoutineUnit = 'kg' | 'lb' | '칸' | '장' | '표시'
 export type SavedRoutineExercise = { name: string; muscle: string; sets: string; weight: string; setWeights?: string[]; unit: RoutineUnit; memo?: string }
 export type SavedRoutine = {
   id: string
@@ -32,7 +32,7 @@ export const cleanRoutine = (value: unknown): SavedRoutine => {
       if (!Array.isArray(day.muscles) || day.muscles.length > 30 || !Array.isArray(day.exercises) || day.exercises.length > 15 || !Array.isArray(day.order)) throw invalid()
       const exercises: SavedRoutineExercise[] = day.exercises.map((value) => {
         const exercise = object(value)
-        if (!['kg', 'lb', '칸', '장'].includes(String(exercise.unit))) throw invalid()
+        if (!['kg', 'lb', '칸', '장', '표시'].includes(String(exercise.unit))) throw invalid()
         if (exercise.setWeights !== undefined && (!Array.isArray(exercise.setWeights) || exercise.setWeights.length > 5)) throw invalid()
         return { name: text(exercise.name), muscle: text(exercise.muscle), sets: text(exercise.sets, 20),
           weight: text(exercise.weight, 30), unit: exercise.unit as RoutineUnit,

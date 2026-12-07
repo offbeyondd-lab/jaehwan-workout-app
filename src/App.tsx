@@ -17,7 +17,7 @@ type Exercise = { name: string; muscle: string; sets: number; weight?: number; n
 type WorkoutDay = { title: string; focus: string; exercises: Exercise[] }
 type RepRecords = Record<string, string[]>
 type SetWeightRecords = Record<string, string[]>
-type WeightUnit = 'kg' | 'lb' | '칸' | '장'
+type WeightUnit = 'kg' | 'lb' | '칸' | '장' | '표시'
 type ExerciseOverrides = Record<string, { sets: string; weight: string; unit?: WeightUnit }>
 type HistoryEntry = { id: string; name: string; date: string; week: string; day: string; sets: string | number; weight: string; setWeights?: string[]; unit?: WeightUnit; reps: string[]; completed?: boolean; memo?: string }
 type ExerciseUndoSnapshot = {
@@ -256,8 +256,10 @@ function App() {
   const [exerciseOrders, setExerciseOrders] = useState<Record<string, number[]>>(() => readStorage('workout-exercise-orders', {}))
   const [visibleEmptySlots, setVisibleEmptySlots] = useState<Record<string, number>>(() => readStorage('workout-visible-empty-slots', {}))
   const [savedRoutines, setSavedRoutines] = useState<SavedRoutine[]>(() => readStorage('workout-saved-routines', []))
-  const availableSavedRoutines = savedRoutines.some((routine) => routine.id === builtInCoachingRoutine.id)
-    ? savedRoutines : [builtInCoachingRoutine, ...savedRoutines]
+  const [hiddenRoutineIds, setHiddenRoutineIds] = useState<string[]>(() => readStorage('workout-hidden-routine-ids', []))
+  const [deletedRoutine, setDeletedRoutine] = useState<SavedRoutine | null>(() => readStorage('workout-deleted-routine', null))
+  const availableSavedRoutines = (savedRoutines.some((routine) => routine.id === builtInCoachingRoutine.id)
+    ? savedRoutines : [builtInCoachingRoutine, ...savedRoutines]).filter(routine => !hiddenRoutineIds.includes(routine.id))
   const [selectedSavedRoutineId, setSelectedSavedRoutineId] = useState('')
   const [showNewProgram, setShowNewProgram] = useState(false)
   const [newProgramName, setNewProgramName] = useState('')
@@ -321,6 +323,7 @@ function App() {
   const [dailyRecordMessage, setDailyRecordMessage] = useState('')
   const [hasSavedWorkout, setHasSavedWorkout] = useState(false)
   const [workoutDate, setWorkoutDate] = useState(() => recordingDate())
+  const [commentEdit, setCommentEdit] = useState<{ id: string; text: string } | null>(null)
   const [dailyEdit, setDailyEdit] = useState<{ id: string; date: string } | null>(null)
   const [dailyManageMessage, setDailyManageMessage] = useState(journalLoad.error)
   const [deletedDaily, setDeletedDaily] = useState<{ record: DailyRecording; history: HistoryEntry[] } | null>(null)
@@ -410,7 +413,7 @@ function App() {
     return {
       sets: override?.sets ?? (exercise.sets ? exercise.sets.toString() : ''),
       weight: override?.weight ?? (exercise.weight?.toString() ?? ''),
-      unit: override?.unit === '장' ? '칸' as WeightUnit : override?.unit ?? 'kg'
+      unit: override?.unit ?? 'kg'
     }
   }
 
@@ -588,6 +591,8 @@ function App() {
   const isAllCompleted = configuredCount > 0 && configuredIndices.every((index) => !!completed[currentKey(index)])
 
   const getSavedValues = (): Record<string, unknown> => ({
+      'workout-hidden-routine-ids': hiddenRoutineIds,
+      'workout-deleted-routine': deletedRoutine,
       'workout-app-name': appName,
       'workout-program-info': programs,
       'workout-reps': reps,
@@ -634,7 +639,7 @@ function App() {
 
   useEffect(() => {
     persistAppData(getSavedValues())
-  }, [reps, setWeights, overrides, names, exerciseMuscles, memos, hiddenMemoFields, completed, history, dailyRecordings, templates, dayMuscles, dayFocuses, exerciseOrders, visibleEmptySlots, savedRoutines, activeView, selectedWeek, selectedDay, applyToAllWeeks, appName, programs])
+  }, [reps, setWeights, overrides, names, exerciseMuscles, memos, hiddenMemoFields, completed, history, dailyRecordings, templates, dayMuscles, dayFocuses, exerciseOrders, visibleEmptySlots, savedRoutines, activeView, selectedWeek, selectedDay, applyToAllWeeks, appName, programs, hiddenRoutineIds, deletedRoutine])
 
   const saveBrandName = () => {
     const value = nameDraft?.trim()
@@ -796,12 +801,22 @@ function App() {
   }
 
   const deleteSelectedSavedRoutine = () => {
-    const routine = savedRoutines.find((item) => item.id === selectedSavedRoutineId)
-    if (!routine || !window.confirm(`'${routine.name}' 저장 루틴을 삭제할까요?`)) return
-    setSavedRoutines((current) => current.filter((item) => item.id !== routine.id))
-    setSelectedSavedRoutineId('')
+    const routine = availableSavedRoutines.find((item) => item.id === selectedSavedRoutineId)
+    if (!routine) return
+    const next = savedRoutines.filter(item => item.id !== routine.id)
+    const hidden = [...new Set([...hiddenRoutineIds, routine.id])]
+    if (!persistAppData({ ...getSavedValues(), 'workout-saved-routines': next, 'workout-hidden-routine-ids': hidden, 'workout-deleted-routine': routine })) return
+    setSavedRoutines(next); setHiddenRoutineIds(hidden); setDeletedRoutine(routine); setSelectedSavedRoutineId('')
+    setRoutineShareMessage(`'${routine.name}' 루틴을 목록에서 삭제했습니다. 현재 운동과 일지는 유지됩니다.`)
   }
-
+  const restoreDeletedRoutine = () => {
+    if (!deletedRoutine) return
+    const next = savedRoutines.some(item => item.id === deletedRoutine.id) ? savedRoutines : [deletedRoutine, ...savedRoutines]
+    const hidden = hiddenRoutineIds.filter(id => id !== deletedRoutine.id)
+    if (!persistAppData({ ...getSavedValues(), 'workout-saved-routines': next, 'workout-hidden-routine-ids': hidden, 'workout-deleted-routine': null })) return
+    setSavedRoutines(next); setHiddenRoutineIds(hidden); setSelectedSavedRoutineId(deletedRoutine.id); setDeletedRoutine(null)
+    setRoutineShareMessage('삭제한 루틴을 복원했습니다.')
+  }
   const exportSelectedRoutine = async (downloadOnly = false) => {
     const routine = availableSavedRoutines.find((item) => item.id === selectedSavedRoutineId)
     if (!routine) return
@@ -1299,7 +1314,7 @@ function App() {
     const rowGap = 12
     const totalRows = displayExercises.length
 
-    const minContentHeight = headerHeight + statBarHeight + (totalRows * 85) + footerHeight + 80
+    const minContentHeight = headerHeight + statBarHeight + (totalRows * 102) + footerHeight + 80
     const height = Math.max(1350, minContentHeight)
 
     canvas.width = width
@@ -1385,7 +1400,7 @@ function App() {
       const vol = volumeFor(exercise, selectedWeek, selectedDay, idx)
       const isDone = !!completed[currentKey(idx)]
 
-      const rowHeight = 76
+      const rowHeight = 90
       context.fillStyle = isDone ? '#252922' : '#222320'
       if (typeof context.roundRect === 'function') {
         context.beginPath()
@@ -1421,16 +1436,20 @@ function App() {
       context.font = '600 13px "Malgun Gothic", sans-serif'
       context.fillText(`${muscleFor(exercise, selectedWeek, selectedDay, idx) || '일반'} · ${settings.sets || '-'}세트 @ ${settings.weight || '-'} ${settings.unit}`, cardPadding + 60, currentY + 56)
 
-      // Reps
+      const actualWeights = setWeightsFor(selectedWeek, selectedDay, idx)
+      // Actual set weights and reps
       record.forEach((rep, setIndex) => {
         const x = cardPadding + 445 + setIndex * 62
         context.textAlign = 'center'
         context.fillStyle = '#aeb0a6'
         context.font = '700 14px "Trebuchet MS", sans-serif'
-        context.fillText(`S${setIndex + 1}`, x, currentY + 25)
+        context.fillText(`S${setIndex + 1}`, x, currentY + 22)
         context.fillStyle = '#ffffff'
         context.font = '700 18px "Trebuchet MS", sans-serif'
-        context.fillText(rep.trim() || '—', x, currentY + 51, 54)
+        context.font = '700 14px "Malgun Gothic", sans-serif'
+        context.fillText(actualWeights[setIndex]?.trim() ? `${actualWeights[setIndex]}${settings.unit}` : '—', x, currentY + 44, 58)
+        context.font = '700 17px "Malgun Gothic", sans-serif'
+        context.fillText(rep.trim() ? `${rep}회` : '—', x, currentY + 68, 58)
       })
       context.textAlign = 'left'
 
@@ -1940,14 +1959,14 @@ function App() {
         </div>
       </section>
 
-      <section className="program-banner" aria-label="사용 중인 프로그램">
+      {activeView !== 'workout' ? <section className="program-banner" aria-label="사용 중인 프로그램">
         <div><small>{selectedWeek} · 사용 중인 루틴</small>
           <strong>{currentProgram?.name ?? matchedRoutine?.name ?? '루틴 정보 미설정'}</strong>
           <p>{currentProgram ? `총 ${currentProgram.durationWeeks}주 · ${programWeek > currentProgram.durationWeeks ? '설정 기간 이후' : `현재 ${programWeek}주차`}` : matchedRoutine?.durationWeeks ? `총 ${matchedRoutine.durationWeeks}주 · 시작 주차를 설정해주세요` : '프로그램 이름과 기간을 설정해주세요'}</p>
           <small>루틴을 불러온 뒤 수정한 운동도 포함됩니다.</small>
         </div>
         <button onClick={() => setProgramDraft(currentProgram ?? { name: matchedRoutine?.name ?? '', durationWeeks: matchedRoutine?.durationWeeks ?? 12, startWeek: Number(selectedWeek.slice(1)) })}>루틴 정보 설정</button>
-      </section>
+      </section> : null}
       {programDraft ? <form className="settings-inline" aria-label="프로그램 정보 편집" onSubmit={(event) => { event.preventDefault(); saveProgramInfo() }}>
         <label>루틴 이름<input maxLength={100} value={programDraft.name} onChange={(event) => setProgramDraft({ ...programDraft, name: event.target.value })} /></label>
         <label>전체 기간 (주)<input type="number" min={1} max={12} value={programDraft.durationWeeks} onChange={(event) => setProgramDraft({ ...programDraft, durationWeeks: Number(event.target.value) })} /></label>
@@ -2044,7 +2063,17 @@ function App() {
                     <button onClick={saveDailyDate} disabled={!isRecordingDate(dailyEdit.date)}>날짜 저장</button>
                     <button onClick={() => setDailyEdit(null)}>취소</button>
                   </div> : null}
-                  {record.exercises.map((exercise, index) => <p className="daily-exercise" key={index}>{formatDailyExercise(exercise, index)}</p>)}
+                  {record.exercises.map((exercise, index) => <p className="daily-exercise" key={index}>{formatDailyExercise(exercise, index)}</p>)}                  <div className="daily-comment">
+                    {record.comment?.trim() ? <p className="saved-comment"><strong>Comment</strong>{'\n'}{record.comment}</p> : null}
+                    {commentEdit?.id === record.id ? <form onSubmit={event => {
+                      event.preventDefault()
+                      const next = dailyRecordings.map(item => item.id === record.id ? { ...item, comment: commentEdit.text.trim() } : item)
+                      if (saveDailyChanges(next, history)) { setCommentEdit(null); setDailyManageMessage('Comment를 저장했습니다.') }
+                    }}>
+                      <label>GPT Comment<textarea aria-label="GPT Comment" rows={5} maxLength={10000} value={commentEdit.text} onChange={event => setCommentEdit({ id: record.id, text: event.target.value })} placeholder="다음 운동 전에 볼 GPT 코멘트를 붙여넣으세요." /></label>
+                      <button type="submit">Comment 저장</button><button type="button" onClick={() => setCommentEdit(null)}>취소</button>
+                    </form> : <button aria-label={`${record.date} ${record.week} ${record.day} Comment 편집`} onClick={() => setCommentEdit({ id: record.id, text: record.comment ?? '' })}>{record.comment?.trim() ? 'Comment 수정' : '+ Comment'}</button>}
+                  </div>
                 </div>
               ))}
             </article>
@@ -2299,8 +2328,9 @@ function App() {
         <>
           <section className="routine-toolbar" aria-label="주차 루틴 관리">
             <div className="routine-toolbar-heading">
-              <span className="eyebrow">WEEK ROUTINES</span>
-              <strong>{selectedWeek} 루틴 · 7일 / {savedWeekExerciseCount}종목</strong>
+              <strong className="current-routine-name">{currentProgram?.name ?? matchedRoutine?.name ?? '새 루틴 작성'}</strong>
+              <span>{currentProgram ? `${programWeek} / ${currentProgram.durationWeeks}주차` : `${selectedWeek} · 기간 미설정`} · 7일 · {savedWeekExerciseCount}종목</span>
+              <button className="routine-info-edit" onClick={() => setProgramDraft(currentProgram ?? { name: matchedRoutine?.name ?? '', durationWeeks: matchedRoutine?.durationWeeks ?? 12, startWeek: Number(selectedWeek.slice(1)) })}>정보 수정</button>
             </div>
             <div className="new-program-controls">
               <button type="button" onClick={() => { setShowNewProgram(!showNewProgram); setProgramActionError('') }}>+ 새 프로그램</button>
@@ -2379,7 +2409,7 @@ function App() {
                 루틴 저장
               </button>
             </form>
-            <div className="routine-load-controls">
+            {deletedRoutine ? <button type="button" onClick={restoreDeletedRoutine}>최근 삭제한 루틴 되돌리기</button> : null}<div className="routine-load-controls">
               <select
                 aria-label="저장한 루틴 선택"
                 value={selectedSavedRoutineId}
@@ -2392,7 +2422,7 @@ function App() {
                 })}
               </select>
               <button type="button" onClick={applySelectedSavedRoutine} disabled={!selectedSavedRoutineId}>불러오기</button>
-              <button type="button" onClick={deleteSelectedSavedRoutine} disabled={!savedRoutines.some((routine) => routine.id === selectedSavedRoutineId)}>삭제</button>
+              <button type="button" onClick={deleteSelectedSavedRoutine} aria-label="선택한 저장 루틴 삭제" disabled={!availableSavedRoutines.some((routine) => routine.id === selectedSavedRoutineId)}>삭제</button>
             </div>
             <div className="routine-share-controls">
               <button type="button" disabled={!selectedSavedRoutineId} onClick={() => void exportSelectedRoutine()}>선택 루틴 공유</button>
@@ -2642,9 +2672,9 @@ function App() {
                       <div className="reps-input">
                         <div className="reps-header-line">
                           <small>중량 / Reps Record</small>
-                          <button type="button" className="unit-toggle-btn" aria-label={`${name || '운동'} 무게 단위 변경 (현재 ${settings.unit})`} title="눌러서 kg / lb / 칸 선택"
+                          <button type="button" className="unit-toggle-btn" aria-label={`${name || '운동'} 무게 단위 변경 (현재 ${settings.unit})`} title="눌러서 kg / lb / 칸 / 장 / 표시 선택"
                             onClick={() => {
-                              const units: WeightUnit[] = ['kg', 'lb', '칸']
+                              const units: WeightUnit[] = ['kg', 'lb', '칸', '장', '표시']
                               updateSetting(exercise, index, 'unit', units[(units.indexOf(settings.unit) + 1) % units.length])
                             }}>{settings.unit} ↻</button>
                         </div>

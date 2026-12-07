@@ -12,6 +12,7 @@ export type DailyRecording = {
   week: string
   day: string
   focus: string
+  comment?: string
   savedAt: string
   exercises: DailyExercise[]
 }
@@ -89,7 +90,7 @@ export const formatDailyExercise = (exercise: DailyExercise, index: number) => {
 export const formatDailyRecordings = (records: DailyRecording[]) =>
   [...new Set(records.map((record) => record.date))].sort((a, b) => b.localeCompare(a))
     .map((date) => [recordingDateLabel(date), ...recordingsOnDate(records, date).map((record) =>
-      `${record.week} ${record.day} · ${record.focus}\n${record.exercises.map(formatDailyExercise).join('\n')}`,
+      `${record.week} ${record.day} · ${record.focus}\n${record.exercises.map(formatDailyExercise).join('\n')}${record.comment?.trim() ? `\nComment: ${record.comment}` : ''}`,
     )].join('\n')).join('\n\n')
 
 export const upsertDailyRecording = (records: DailyRecording[], entry: DailyRecording) =>

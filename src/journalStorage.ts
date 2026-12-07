@@ -11,6 +11,7 @@ export function validateJournal(value: unknown): DailyRecording[] {
   const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string')
   for (const r of value) {
     if (!r || typeof r.id !== 'string' || !r.id || ids.has(r.id) || typeof r.date !== 'string' || !isRecordingDate(r.date)
+      || (r.comment !== undefined && typeof r.comment !== 'string')
       || typeof r.week !== 'string' || typeof r.day !== 'string' || typeof r.focus !== 'string'
       || typeof r.savedAt !== 'string' || !Number.isFinite(Date.parse(r.savedAt)) || !Array.isArray(r.exercises)
       || !r.exercises.every((e: { name?: unknown; unit?: unknown; reps?: unknown; weights?: unknown; memo?: unknown }) =>
