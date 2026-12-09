@@ -323,6 +323,13 @@ function App() {
   const [dailyRecordMessage, setDailyRecordMessage] = useState('')
   const [hasSavedWorkout, setHasSavedWorkout] = useState(false)
   const [workoutDate, setWorkoutDate] = useState(() => recordingDate())
+  const [sessionTimes, setSessionTimes] = useState<Record<string, { start: string; end: string }>>(() => readStorage('workout-session-times', {}))
+  const sessionTimeKey = `${selectedWeek}-${selectedDay}-${workoutDate}`
+  const currentSessionTimes = sessionTimes[sessionTimeKey] ?? { start: '', end: '' }
+  const setSessionTime = (field: 'start' | 'end', value: string) => {
+    if (value && !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) return
+    setSessionTimes((current) => ({ ...current, [sessionTimeKey]: { ...(current[sessionTimeKey] ?? { start: '', end: '' }), [field]: value } }))
+  }
   const [commentEdit, setCommentEdit] = useState<{ id: string; text: string } | null>(null)
   const [dailyEdit, setDailyEdit] = useState<{ id: string; date: string } | null>(null)
   const [dailyManageMessage, setDailyManageMessage] = useState(journalLoad.error)
@@ -590,6 +597,7 @@ function App() {
   const completedCount = configuredIndices.filter((index) => !!completed[currentKey(index)]).length
 
   const getSavedValues = (): Record<string, unknown> => ({
+      'workout-session-times': sessionTimes,
       'workout-hidden-routine-ids': hiddenRoutineIds,
       'workout-deleted-routine': deletedRoutine,
       'workout-app-name': appName,
@@ -638,7 +646,7 @@ function App() {
 
   useEffect(() => {
     persistAppData(getSavedValues())
-  }, [reps, setWeights, overrides, names, exerciseMuscles, memos, hiddenMemoFields, completed, history, dailyRecordings, templates, dayMuscles, dayFocuses, exerciseOrders, visibleEmptySlots, savedRoutines, activeView, selectedWeek, selectedDay, applyToAllWeeks, appName, programs, hiddenRoutineIds, deletedRoutine])
+  }, [reps, setWeights, overrides, names, exerciseMuscles, memos, hiddenMemoFields, completed, history, dailyRecordings, templates, dayMuscles, dayFocuses, exerciseOrders, visibleEmptySlots, savedRoutines, activeView, selectedWeek, selectedDay, applyToAllWeeks, appName, programs, hiddenRoutineIds, deletedRoutine, sessionTimes])
 
   const saveBrandName = () => {
     const value = nameDraft?.trim()
@@ -1352,7 +1360,7 @@ function App() {
 
     const width = 1080
     const cardPadding = 60
-    const headerHeight = 220
+    const headerHeight = 260
     const statBarHeight = 90
     const footerHeight = 80
     const rowGap = 12
@@ -1388,7 +1396,12 @@ function App() {
     context.fillText(`${selectedWeek} ${day.title} — ${currentFocus}`, cardPadding, 175)
 
     // Stat Summary Bar Box
-    const statY = 210
+    context.fillStyle = '#d3d5cd'
+    context.font = '600 22px "Malgun Gothic", sans-serif'
+    const nextDay = currentSessionTimes.start && currentSessionTimes.end && currentSessionTimes.end < currentSessionTimes.start ? ' (다음 날)' : ''
+    context.fillText(`시작 ${currentSessionTimes.start || '미입력'}   ·   완료 ${currentSessionTimes.end || '미입력'}${nextDay}`, cardPadding, 215)
+
+    const statY = 250
     const statBoxWidth = width - (cardPadding * 2)
     context.fillStyle = '#222420'
     if (typeof context.roundRect === 'function') {
@@ -2820,6 +2833,11 @@ function App() {
                   🗑️ 미사용 운동 제거 <span>({emptyExerciseIndices.length}개)</span>
                 </button>
               )}
+              <div className="session-time-inputs" role="group" aria-label="이미지에 표시할 운동 시간">
+                <label>시작 시간<input type="time" aria-label="운동 시작 시간" value={currentSessionTimes.start} onChange={(event) => setSessionTime('start', event.target.value)} /></label>
+                <label>완료 시간<input type="time" aria-label="운동 완료 시간" value={currentSessionTimes.end} onChange={(event) => setSessionTime('end', event.target.value)} /></label>
+                <small>입력한 시간이 저장 이미지에 표시됩니다. 완료 시간이 시작보다 빠르면 다음 날로 표시합니다.</small>
+              </div>
               <button className="save-insta-btn" disabled={imageExporting} onClick={() => void saveInstagramImage()}>
                 {imageExporting ? '이미지 준비 중…' : '📸 이미지 저장하기'} <span>↓</span>
               </button>

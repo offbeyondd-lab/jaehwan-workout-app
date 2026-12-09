@@ -619,3 +619,8 @@ footer { display: flex; justify-content: space-between; border-top: 1px solid va
 .day-tabs button.day-complete.active { box-shadow: inset 0 -4px #6c8e16; }
 .exercise-row.is-complete input:disabled, .exercise-row.is-complete select:disabled { opacity: 1; -webkit-text-fill-color: #c6c6c1; cursor: not-allowed; }
 .exercise-row.is-complete button:disabled { opacity: .4; cursor: not-allowed; }
+
+.session-time-inputs { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 12px; margin: 20px 0 12px; }
+.session-time-inputs label { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.session-time-inputs input { width: 100%; min-width: 0; box-sizing: border-box; min-height: 48px; padding: 10px; font-size: 16px; color-scheme: dark; }
+.session-time-inputs small { grid-column: 1 / -1; color: var(--muted, #a2a39d); line-height: 1.5; }
