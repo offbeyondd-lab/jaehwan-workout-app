@@ -327,6 +327,7 @@ function App() {
   const sessionTimeKey = `${selectedWeek}-${selectedDay}-${workoutDate}`
   const currentSessionTimes = sessionTimes[sessionTimeKey] ?? { start: '', end: '' }
   const setSessionTime = (field: 'start' | 'end', value: string) => {
+    value = value.slice(0, 5)
     if (value && !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) return
     setSessionTimes((current) => ({ ...current, [sessionTimeKey]: { ...(current[sessionTimeKey] ?? { start: '', end: '' }), [field]: value } }))
   }
