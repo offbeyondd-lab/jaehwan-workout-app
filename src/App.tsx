@@ -2537,7 +2537,7 @@ function App() {
                 onClick={() => handleSelectDay(index)}
               >
                 {index < 5 ? <span className="day-drag-grip" aria-hidden="true" onPointerDown={(event) => handleWorkoutDayDragStart(event, index)} onClick={(event) => event.stopPropagation()}>⠿</span> : null}
-                <span>{workout.title}{dayIsCompleted(selectedWeek, index) ? ' ✓ 완료' : ''}</span>
+                <span className="day-title">{workout.title}{dayIsCompleted(selectedWeek, index) && <span className="day-complete-badge" role="img" aria-label="완료">✓</span>}</span>
                 <strong>{dayFocuses[index] || workout.focus}</strong>
               </button>
             ))}
