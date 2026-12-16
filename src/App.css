@@ -623,3 +623,8 @@ footer { display: flex; justify-content: space-between; border-top: 1px solid va
 .session-time-inputs label { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .session-time-inputs input { width: 100%; min-width: 0; box-sizing: border-box; min-height: 48px; padding: 10px; font-size: 16px; color-scheme: dark; }
 .session-time-inputs small { grid-column: 1 / -1; color: var(--muted, #a2a39d); line-height: 1.5; }
+
+.set-record-column { grid-template-rows: 20px 30px 25px; }
+.set-record-column .set-rir-input { width: 80%; justify-self: center; padding: 1px; font-size: 12px; border-radius: 3px; }
+.set-rir-input::placeholder { font-size: 10px; color: #aaa; }
+.history-card .history-labels, .history-card .history-set { display: grid; grid-template-columns: .65fr 1.5fr 1fr .75fr; gap: 6px; }

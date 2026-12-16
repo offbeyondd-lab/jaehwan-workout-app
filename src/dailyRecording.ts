@@ -2,6 +2,7 @@ export type DailyExercise = {
   name: string
   unit: string
   reps: string[]
+  rirs?: string[]
   weights: string[]
   memo?: string
 }
@@ -81,7 +82,7 @@ export const formatDailyExercise = (exercise: DailyExercise, index: number) => {
   const sets = exercise.reps.flatMap((rep, setIndex) => {
     if (!rep.trim()) return []
     const weight = exercise.weights[setIndex]?.trim()
-    return [`${weight ? `${weight}${exercise.unit}` : '중량 미입력'} x ${rep.trim()}`]
+    return [`${weight ? `${weight}${exercise.unit}` : '중량 미입력'} x ${rep.trim()}${exercise.rirs?.[setIndex] ? ` (RIR ${exercise.rirs[setIndex]})` : ''}`]
   })
   const memo = exercise.memo?.trim()
   return `${index + 1}. ${exercise.name} ${sets.length ? sets.join(', ') : '세트 기록 없음'} (${sets.length} set)${memo ? `\n   Memo: ${memo}` : ''}`

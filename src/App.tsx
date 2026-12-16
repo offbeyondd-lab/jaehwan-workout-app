@@ -19,7 +19,7 @@ type RepRecords = Record<string, string[]>
 type SetWeightRecords = Record<string, string[]>
 type WeightUnit = 'kg' | 'lb' | '칸' | '장' | '표시'
 type ExerciseOverrides = Record<string, { sets: string; weight: string; unit?: WeightUnit }>
-type HistoryEntry = { id: string; name: string; date: string; week: string; day: string; sets: string | number; weight: string; setWeights?: string[]; unit?: WeightUnit; reps: string[]; completed?: boolean; memo?: string }
+type HistoryEntry = { id: string; name: string; date: string; week: string; day: string; sets: string | number; weight: string; setWeights?: string[]; unit?: WeightUnit; reps: string[]; rirs?: string[]; completed?: boolean; memo?: string }
 type ExerciseUndoSnapshot = {
   week: string
   dayIndex: number
@@ -28,6 +28,7 @@ type ExerciseUndoSnapshot = {
   muscle: string
   settings: { sets: string; weight: string; unit?: WeightUnit }
   reps: string[]
+  rirs: string[]
   setWeights: string[]
   memo: string
   memoHidden: boolean
@@ -254,7 +255,7 @@ function App() {
   const [showRoutineWeekPicker, setShowRoutineWeekPicker] = useState(false)
   const [selectedDay, setSelectedDay] = useState(() => readStorage('workout-selected-day', 0))
   const [exerciseOrders, setExerciseOrders] = useState<Record<string, number[]>>(() => readStorage('workout-exercise-orders', {}))
-  const [visibleEmptySlots, setVisibleEmptySlots] = useState<Record<string, number>>(() => readStorage('workout-visible-empty-slots', {}))
+  const [draftSlot, setDraftSlot] = useState<string | null>(null)
   const [savedRoutines, setSavedRoutines] = useState<SavedRoutine[]>(() => readStorage('workout-saved-routines', []))
   const [hiddenRoutineIds, setHiddenRoutineIds] = useState<string[]>(() => readStorage('workout-hidden-routine-ids', []))
   const [deletedRoutine, setDeletedRoutine] = useState<SavedRoutine | null>(() => readStorage('workout-deleted-routine', null))
@@ -280,6 +281,7 @@ function App() {
   const [dropTargetDay, setDropTargetDay] = useState<number | null>(null)
 
   // Data States
+  const [rirs, setRirs] = useState<RepRecords>(() => readStorage('workout-rirs', {}))
   const [reps, setReps] = useState<RepRecords>(() => readStorage('workout-reps', {}))
   const [setWeights, setSetWeights] = useState<SetWeightRecords>(() => readStorage('workout-set-weights', {}))
   const [overrides, setOverrides] = useState<ExerciseOverrides>(() => {
@@ -402,7 +404,7 @@ function App() {
 
   const keyFor = (week: string, dayIndex: number, exerciseIndex: number) => `${week}-${dayIndex}-${exerciseIndex}`
   const currentKey = (exerciseIndex: number) => keyFor(selectedWeek, selectedDay, exerciseIndex)
-  const currentSlotVisibilityKey = `${selectedWeek}-${selectedDay}`
+
   const muscleFor = (exercise: Exercise, week: string, dayIndex: number, exerciseIndex: number) =>
     inferExerciseMuscle(names[keyFor(week, dayIndex, exerciseIndex)] ?? exercise.name, exerciseMuscles[keyFor(week, dayIndex, exerciseIndex)] ?? exercise.muscle)
   const exerciseOrderFor = (week: string, dayIndex: number) => {
@@ -468,14 +470,14 @@ function App() {
               map.set(entryKey, {
                 id: k,
                 name: exerciseName,
-                date: `2026년 9월 9일`,
+                date: '',
                 week: w,
                 day: wDay.title,
                 sets: settings.sets,
                 weight: settings.weight,
                 setWeights: perSetWeights,
                 unit: settings.unit,
-                reps: repsArr,
+                reps: repsArr, rirs: rirs[k],
                 memo: memos[k] ?? '',
                 completed: true
               })
@@ -485,18 +487,10 @@ function App() {
       })
     })
 
-    const savedHistoryKeys = new Set<string>()
-    history.forEach((entry) => {
-      if (entry.name && exerciseIdentity(entry.name) === targetName) {
-        const entryKey = `${entry.week}-${entry.day}`
-        if (savedHistoryKeys.has(entryKey)) return
-        const existing = map.get(entryKey)
-        map.set(entryKey, { ...entry, memo: historyMemoFor(entry, dailyRecordings, existing?.memo) })
-        savedHistoryKeys.add(entryKey)
-      }
-    })
-
-    const list = Array.from(map.values())
+    const saved = history.filter(entry => entry.name && exerciseIdentity(entry.name) === targetName)
+      .map(entry => ({ ...entry, memo: historyMemoFor(entry, dailyRecordings, map.get(`${entry.week}-${entry.day}`)?.memo) }))
+    saved.forEach(entry => map.delete(`${entry.week}-${entry.day}`))
+    const list = [...saved, ...map.values()]
     const getWeekNum = (w: string) => parseInt(w.replace(/\D/g, ''), 10) || 0
 
     const priorEntries = list.filter((e) => getWeekNum(e.week) <= currentWeekNum)
@@ -510,8 +504,8 @@ function App() {
   const allExerciseOccurrences = (() => {
     if (!historyExercise) return []
     const occurrences: HistoryEntry[] = []
-    const seenWeekDays = new Set<string>()
-
+    const recordedDays = new Set(allHistoryForExercise.map(entry => `${entry.week}-${entry.day}`))
+    occurrences.push(...allHistoryForExercise.map(entry => ({ ...entry, completed: true })))
     weeks.forEach((week) => {
       workoutDays.forEach((workoutDay, dayIndex) => {
         workoutDay.exercises.forEach((exercise, exerciseIndex) => {
@@ -520,13 +514,8 @@ function App() {
           if (exerciseIdentity(name) !== exerciseIdentity(historyExercise)) return
 
           const occurrenceKey = `${week}-${workoutDay.title}`
-          seenWeekDays.add(occurrenceKey)
-          const completedEntry = allHistoryForExercise.find((entry) => entry.week === week && entry.day === workoutDay.title)
-          if (completedEntry) {
-            occurrences.push({ ...completedEntry, completed: true })
-            return
-          }
-
+          if (recordedDays.has(occurrenceKey)) return
+          recordedDays.add(occurrenceKey)
           const settings = settingsFor(exercise, week, dayIndex, exerciseIndex)
           occurrences.push({
             id: `planned-${key}`,
@@ -546,11 +535,13 @@ function App() {
       })
     })
 
-    allHistoryForExercise.forEach((entry) => {
-      if (!seenWeekDays.has(`${entry.week}-${entry.day}`)) occurrences.push({ ...entry, completed: true })
-    })
-
+    const dateKey = (date: string) => {
+      const parts = date.match(/^(\d{4})\D+(\d{1,2})\D+(\d{1,2})/)
+      return parts ? Number(parts[1]) * 10000 + Number(parts[2]) * 100 + Number(parts[3]) : 0
+    }
     return occurrences.sort((left, right) => {
+      if (left.completed !== right.completed) return left.completed ? -1 : 1
+      if (left.completed) return dateKey(right.date) - dateKey(left.date)
       const weekDifference = Number(right.week.replace(/\D/g, '')) - Number(left.week.replace(/\D/g, ''))
       return weekDifference || right.day.localeCompare(left.day, 'en')
     })
@@ -586,10 +577,9 @@ function App() {
 
   const configuredCount = configuredIndices.length
   const emptyExerciseIndices = currentExerciseOrder.filter((index) => !displayName(day.exercises[index], index).trim())
-  const visibleEmptySlotCount = Math.min(visibleEmptySlots[currentSlotVisibilityKey] ?? emptyExerciseIndices.length, emptyExerciseIndices.length)
-  const visibleEmptyIndexSet = new Set(emptyExerciseIndices.slice(0, visibleEmptySlotCount))
+  const hasDraft = emptyExerciseIndices.some(index => currentKey(index) === draftSlot)
   const displayedExerciseOrder = currentExerciseOrder.filter((index) =>
-    displayName(day.exercises[index], index).trim() !== '' || visibleEmptyIndexSet.has(index) || activeExercisePickerKey === currentKey(index)
+    displayName(day.exercises[index], index).trim() !== '' || draftSlot === currentKey(index) || activeExercisePickerKey === currentKey(index)
   )
   const totalTargetSets = configuredIndices.reduce((total, index) => {
     const target = Number(settingsFor(day.exercises[index], selectedWeek, selectedDay, index).sets)
@@ -603,7 +593,7 @@ function App() {
       'workout-deleted-routine': deletedRoutine,
       'workout-app-name': appName,
       'workout-program-info': programs,
-      'workout-reps': reps,
+      'workout-reps': reps, 'workout-rirs': rirs,
       'workout-set-weights': setWeights,
       'workout-overrides': overrides,
       'workout-names': names,
@@ -616,7 +606,7 @@ function App() {
       'workout-day-muscles': dayMuscles,
       'workout-day-focuses': dayFocuses,
       'workout-exercise-orders': exerciseOrders,
-      'workout-visible-empty-slots': visibleEmptySlots,
+      'workout-visible-empty-slots': {},
       'workout-saved-routines': savedRoutines,
       'workout-active-view': activeView,
       'workout-selected-week': selectedWeek,
@@ -647,7 +637,7 @@ function App() {
 
   useEffect(() => {
     persistAppData(getSavedValues())
-  }, [reps, setWeights, overrides, names, exerciseMuscles, memos, hiddenMemoFields, completed, history, dailyRecordings, templates, dayMuscles, dayFocuses, exerciseOrders, visibleEmptySlots, savedRoutines, activeView, selectedWeek, selectedDay, applyToAllWeeks, appName, programs, hiddenRoutineIds, deletedRoutine, sessionTimes])
+  }, [reps, rirs, setWeights, overrides, names, exerciseMuscles, memos, hiddenMemoFields, completed, history, dailyRecordings, templates, dayMuscles, dayFocuses, exerciseOrders, savedRoutines, activeView, selectedWeek, selectedDay, applyToAllWeeks, appName, programs, hiddenRoutineIds, deletedRoutine, sessionTimes])
 
   const saveBrandName = () => {
     const value = nameDraft?.trim()
@@ -760,6 +750,7 @@ function App() {
     const nextExerciseMuscles = { ...exerciseMuscles }
     const nextOverrides = { ...overrides }
     const nextSetWeights = { ...setWeights }
+    const nextRoutineRirs = { ...rirs }
     const nextOrders = { ...exerciseOrders }
     const nextDayMuscles = { ...dayMuscles }
     const nextDayFocuses = { ...dayFocuses }
@@ -775,6 +766,7 @@ function App() {
           const previousName = names[key] ?? workoutDays[dayIndex].exercises[exerciseIndex].name
           const sameExercise = exerciseIdentity(previousName) === exerciseIdentity(routineExercise.name)
           nextMemos[key] = routineExercise.memo?.trim() ? routineExercise.memo : sameExercise ? (memos[key] ?? '') : ''
+          if (!sameExercise) delete nextRoutineRirs[key]
           nextNames[key] = routineExercise.name
           nextExerciseMuscles[key] = routineExercise.muscle
           nextOverrides[key] = {
@@ -794,6 +786,7 @@ function App() {
     setNames(nextNames)
     setExerciseMuscles(nextExerciseMuscles)
     setOverrides(nextOverrides)
+    setRirs(nextRoutineRirs)
     setSetWeights(nextSetWeights)
     setExerciseOrders(nextOrders)
     setDayMuscles(nextDayMuscles)
@@ -979,6 +972,7 @@ function App() {
     const nextNames = { ...names }
     const nextExerciseMuscles = { ...exerciseMuscles }
     const nextOverrides = { ...overrides }
+    const nextRirs = { ...rirs }
     const nextReps = { ...reps }
     const nextMemos = { ...memos }
     const nextCompleted = { ...completed }
@@ -993,6 +987,8 @@ function App() {
       nextOverrides[sourceKey] = { sets: '', weight: '', unit: 'kg' }
       nextReps[targetKey] = Array.isArray(reps[sourceKey]) ? [...reps[sourceKey]] : recordsFor(week, sourceDayIndex, sourceSlot)
       nextReps[sourceKey] = emptyReps()
+      nextRirs[targetKey] = rirs[sourceKey] ?? emptyReps()
+      delete nextRirs[sourceKey]
       nextMemos[targetKey] = memos[sourceKey] ?? ''
       nextMemos[sourceKey] = ''
       nextCompleted[targetKey] = !!completed[sourceKey]
@@ -1014,7 +1010,7 @@ function App() {
     setNames(nextNames)
     setExerciseMuscles(nextExerciseMuscles)
     setOverrides(nextOverrides)
-    setReps(nextReps)
+    setRirs(nextRirs); setReps(nextReps)
     setMemos(nextMemos)
     setCompleted(nextCompleted)
     setExerciseOrders(nextOrders)
@@ -1026,6 +1022,7 @@ function App() {
     const nextNames = { ...names }
     const nextExerciseMuscles = { ...exerciseMuscles }
     const nextOverrides = { ...overrides }
+    const nextRirs = { ...rirs }
     const nextReps = { ...reps }
     const nextMemos = { ...memos }
     const nextCompleted = { ...completed }
@@ -1048,6 +1045,8 @@ function App() {
       nextExerciseMuscles[targetKey] = sourceMuscle
       nextOverrides[sourceKey] = { ...targetSettings }
       nextOverrides[targetKey] = { ...sourceSettings }
+      nextRirs[sourceKey] = rirs[targetKey] ?? emptyReps()
+      nextRirs[targetKey] = rirs[sourceKey] ?? emptyReps()
       nextReps[sourceKey] = recordsFor(week, targetDayIndex, targetSlot)
       nextReps[targetKey] = recordsFor(week, sourceDayIndex, sourceSlot)
       nextMemos[sourceKey] = memos[targetKey] ?? ''
@@ -1059,7 +1058,7 @@ function App() {
     setNames(nextNames)
     setExerciseMuscles(nextExerciseMuscles)
     setOverrides(nextOverrides)
-    setReps(nextReps)
+    setRirs(nextRirs); setReps(nextReps)
     setMemos(nextMemos)
     setCompleted(nextCompleted)
   }
@@ -1071,6 +1070,7 @@ function App() {
     const nextNames = { ...names }
     const nextExerciseMuscles = { ...exerciseMuscles }
     const nextOverrides = { ...overrides }
+    const nextRirs = { ...rirs }
     const nextReps = { ...reps }
     const nextWeights = { ...setWeights }
     const nextHidden = { ...hiddenMemoFields }
@@ -1096,7 +1096,9 @@ function App() {
         nextExerciseMuscles[targetKey] = sourceMuscle
         nextOverrides[sourceKey] = { ...targetSettings }
         nextOverrides[targetKey] = { ...sourceSettings }
-        nextReps[sourceKey] = recordsFor(week, targetDayIndex, slot)
+        nextRirs[sourceKey] = rirs[targetKey] ?? emptyReps()
+      nextRirs[targetKey] = rirs[sourceKey] ?? emptyReps()
+      nextReps[sourceKey] = recordsFor(week, targetDayIndex, slot)
         nextReps[targetKey] = recordsFor(week, sourceDayIndex, slot)
         nextWeights[sourceKey] = setWeightsFor(week, targetDayIndex, slot)
         nextWeights[targetKey] = setWeightsFor(week, sourceDayIndex, slot)
@@ -1124,7 +1126,7 @@ function App() {
     setNames(nextNames)
     setExerciseMuscles(nextExerciseMuscles)
     setOverrides(nextOverrides)
-    setReps(nextReps)
+    setRirs(nextRirs); setReps(nextReps)
     setSetWeights(nextWeights)
     setHiddenMemoFields(nextHidden)
     setMemos(nextMemos)
@@ -1246,6 +1248,7 @@ function App() {
   const selectTemplateExerciseForSlot = (key: string, muscle: string, templateExercise: TemplateExercise) => {
     if (completed[key]) return
     if (exerciseIdentity(names[key] ?? '') !== exerciseIdentity(templateExercise.name)) setMemos((current) => ({ ...current, [key]: '' }))
+    setDraftSlot(null)
     setNames((current) => ({ ...current, [key]: templateExercise.name }))
     setExerciseMuscles((current) => ({ ...current, [key]: muscle }))
     setOverrides((current) => ({
@@ -1271,7 +1274,7 @@ function App() {
       name: displayName(exercise, index),
       muscle: muscleFor(exercise, selectedWeek, selectedDay, index),
       settings,
-      reps: recordsFor(selectedWeek, selectedDay, index),
+      reps: recordsFor(selectedWeek, selectedDay, index), rirs: rirs[currentKey(index)] ?? emptyReps(),
       setWeights: setWeightsFor(selectedWeek, selectedDay, index),
       memo: memos[key] ?? '',
       memoHidden: !!hiddenMemoFields[key],
@@ -1280,14 +1283,13 @@ function App() {
     setNames((prev) => ({ ...prev, [key]: '' }))
     setOverrides((prev) => ({ ...prev, [key]: { sets: '', weight: '', unit: 'kg' } }))
     setSetWeights((prev) => ({ ...prev, [key]: emptyReps() }))
+    setRirs((prev) => ({ ...prev, [key]: emptyReps() }))
     setReps((prev) => ({ ...prev, [key]: emptyReps() }))
     setMemos((prev) => ({ ...prev, [key]: '' }))
     setHiddenMemoFields((prev) => ({ ...prev, [key]: false }))
     setCompleted((prev) => ({ ...prev, [key]: false }))
-    setVisibleEmptySlots((current) => ({
-      ...current,
-      [currentSlotVisibilityKey]: Math.max(current[currentSlotVisibilityKey] ?? 0, 1)
-    }))
+    setDraftSlot(null)
+    setActiveExercisePickerKey(null)
   }
 
   const undoLastExerciseDelete = () => {
@@ -1298,6 +1300,7 @@ function App() {
     setNames((current) => ({ ...current, [key]: snapshot.name }))
     setExerciseMuscles((current) => ({ ...current, [key]: snapshot.muscle }))
     setOverrides((current) => ({ ...current, [key]: { ...snapshot.settings } }))
+    setRirs((current) => ({ ...current, [key]: snapshot.rirs }))
     setReps((current) => ({ ...current, [key]: [...snapshot.reps] }))
     setSetWeights((current) => ({ ...current, [key]: [...snapshot.setWeights] }))
     setMemos((current) => ({ ...current, [key]: snapshot.memo }))
@@ -1307,25 +1310,6 @@ function App() {
     setSelectedDay(snapshot.dayIndex)
     setActiveView('workout')
     setExerciseUndoStack((current) => current.slice(0, -1))
-  }
-
-  const clearUnusedExercises = () => {
-    if (emptyExerciseIndices.length === 0) {
-      alert('삭제할 빈 운동 슬롯이 없습니다.')
-      return
-    }
-
-    emptyExerciseIndices.forEach((index) => {
-      deleteDayExercise(index)
-    })
-    setVisibleEmptySlots((current) => ({ ...current, [currentSlotVisibilityKey]: 0 }))
-  }
-
-  const addVisibleEmptySlot = () => {
-    setVisibleEmptySlots((current) => ({
-      ...current,
-      [currentSlotVisibilityKey]: Math.min((current[currentSlotVisibilityKey] ?? emptyExerciseIndices.length) + 1, emptyExerciseIndices.length)
-    }))
   }
 
   const updateSetting = (exercise: Exercise, index: number, field: 'sets' | 'weight' | 'unit', value: string) => setOverrides((current) => {
@@ -1558,7 +1542,7 @@ function App() {
       exercises: orderedIndices.map((index) => ({
         name: displayName(day.exercises[index], index),
         unit: settingsFor(day.exercises[index], selectedWeek, selectedDay, index).unit,
-        reps: recordsFor(selectedWeek, selectedDay, index),
+        reps: recordsFor(selectedWeek, selectedDay, index), rirs: rirs[currentKey(index)] ?? emptyReps(),
         weights: setWeightsFor(selectedWeek, selectedDay, index),
         memo: memos[currentKey(index)] ?? '',
       })),
@@ -1573,7 +1557,7 @@ function App() {
         date: recordingDateLabel(date), week: selectedWeek, day: day.title,
         sets: settings.sets, weight: settings.weight, unit: settings.unit,
         setWeights: setWeightsFor(selectedWeek, selectedDay, index),
-        reps: recordsFor(selectedWeek, selectedDay, index),
+        reps: recordsFor(selectedWeek, selectedDay, index), rirs: rirs[currentKey(index)] ?? emptyReps(),
         memo: memos[currentKey(index)] ?? '', completed: true,
       }
     })
@@ -1645,7 +1629,7 @@ function App() {
       id: `daily-${record.id}-${index}`, name: exercise.name, date: recordingDateLabel(record.date),
       week: record.week, day: record.day, sets: exercise.reps.filter((rep) => rep.trim()).length,
       weight: exercise.weights.find((weight) => weight.trim()) ?? '', setWeights: exercise.weights,
-      reps: exercise.reps, unit: exercise.unit as WeightUnit, memo: exercise.memo, completed: true,
+      reps: exercise.reps, rirs: exercise.rirs, unit: exercise.unit as WeightUnit, memo: exercise.memo, completed: true,
     })))
     if (!saveDailyChanges(mergeJournal(dailyRecordings, journalImport), [...importedHistory, ...history])) return
     setJournalImport(null)
@@ -1750,6 +1734,7 @@ function App() {
 
   // --- Select Day Handler ---
   const handleSelectDay = (dayIndex: number) => {
+    setDraftSlot(null)
     setSelectedDay(dayIndex)
     setShowDayPicker(true)
   }
@@ -1920,6 +1905,7 @@ function App() {
     if (includedApplyExercises.length > 15) { alert('한 DAY에는 최대 15개 운동까지 설정할 수 있습니다.'); return }
     const targetWeeks = applyToAllWeeks ? weeks : [selectedWeek]
     const nextNames = { ...names }, nextMuscles = { ...exerciseMuscles }, nextOverrides = { ...overrides }
+    const nextRirs = { ...rirs }
     const nextReps = { ...reps }, nextWeights = { ...setWeights }, nextMemos = { ...memos }
     const nextCompleted = { ...completed }, nextHidden = { ...hiddenMemoFields }, nextOrders = { ...exerciseOrders }
     targetWeeks.forEach((week) => {
@@ -1938,7 +1924,7 @@ function App() {
           ? retained ? previousSettings : { sets: String(item.sets), weight: week === 'W1' ? templateStartWeight(item) : '', unit: 'kg' }
           : { sets: '', weight: '', unit: 'kg' }
         if (!retained) {
-          delete nextReps[key]; delete nextWeights[key]; delete nextMemos[key]; delete nextHidden[key]; delete nextCompleted[key]
+          delete nextRirs[key]; delete nextReps[key]; delete nextWeights[key]; delete nextMemos[key]; delete nextHidden[key]; delete nextCompleted[key]
         }
       })
       nextOrders[`${week}-${selectedDay}`] = [...slots, ...day.exercises.map((_, i) => i).filter((i) => !slots.includes(i))]
@@ -1947,11 +1933,11 @@ function App() {
     const nextDayMuscles = { ...dayMuscles, [selectedDay]: muscles }
     const nextFocuses = { ...dayFocuses, [selectedDay]: muscles.join(' + ') || '자율 운동' }
     if (!persistAppData({ ...getSavedValues(), 'workout-names': nextNames, 'workout-exercise-muscles': nextMuscles,
-      'workout-overrides': nextOverrides, 'workout-reps': nextReps, 'workout-set-weights': nextWeights,
+      'workout-overrides': nextOverrides, 'workout-reps': nextReps, 'workout-rirs': nextRirs, 'workout-set-weights': nextWeights,
       'workout-memos': nextMemos, 'workout-hidden-memos': nextHidden, 'workout-completed': nextCompleted,
       'workout-exercise-orders': nextOrders, 'workout-day-muscles': nextDayMuscles, 'workout-day-focuses': nextFocuses })) return
     setNames(nextNames); setExerciseMuscles(nextMuscles); setOverrides(nextOverrides)
-    setReps(nextReps); setSetWeights(nextWeights); setMemos(nextMemos); setHiddenMemoFields(nextHidden)
+    setRirs(nextRirs); setReps(nextReps); setSetWeights(nextWeights); setMemos(nextMemos); setHiddenMemoFields(nextHidden)
     setCompleted(nextCompleted); setExerciseOrders(nextOrders); setDayMuscles(nextDayMuscles); setDayFocuses(nextFocuses)
     setShowApplyModal(false); setShowDayPicker(false)
   }
@@ -2011,7 +1997,7 @@ function App() {
             aria-label="운동 주차 선택"
             className={activeView === 'workout' ? 'week-select active' : 'week-select'}
             value={selectedWeek}
-            onChange={(event) => { setSelectedWeek(event.target.value); setProgramDraft(null); setActiveView('workout') }}
+            onChange={(event) => { setDraftSlot(null); setSelectedWeek(event.target.value); setProgramDraft(null); setActiveView('workout') }}
           >
             {weeks.map((week) => <option key={week} value={week}>{week}</option>)}
           </select>
@@ -2675,6 +2661,7 @@ function App() {
                                   onCompositionEnd={() => setComposingExerciseKey(null)}
                                   onChange={(event) => {
                                     const value = event.target.value
+                                    if (value.trim()) setDraftSlot(null)
                                     setNames((current) => ({ ...current, [key]: value }))
                                     setExerciseMuscles((current) => ({ ...current, [key]: pickerMuscle }))
                                   }}
@@ -2761,6 +2748,17 @@ function App() {
                                 value={value}
                                 onChange={(event) => updateRep(index, setIndex, event.target.value)}
                               />
+                              <input disabled={locked} className="set-rir-input" inputMode="decimal" placeholder="RIR"
+                                aria-label={`${name} S${setIndex + 1} RIR`} value={rirs[key]?.[setIndex] ?? ''}
+                                onChange={event => {
+                                  const value = event.target.value.replace(',', '.')
+                                  if (value && !/^\d{1,2}(?:\.\d)?$/.test(value) && !/^\d{1,2}\.$/.test(value)) return
+                                  setRirs(current => {
+                                    const next = [...(current[key] ?? emptyReps())]
+                                    next[setIndex] = value
+                                    return { ...current, [key]: next }
+                                  })
+                                }} />
                             </div>
                           ))}
                         </div>
@@ -2807,8 +2805,8 @@ function App() {
                     </article>
                   )
                 })}
-                {visibleEmptySlotCount < emptyExerciseIndices.length ? (
-                  <button type="button" className="add-empty-exercise-btn" onClick={addVisibleEmptySlot}>
+                {!hasDraft && emptyExerciseIndices.length > 0 ? (
+                  <button type="button" className="add-empty-exercise-btn" onClick={() => setDraftSlot(currentKey(emptyExerciseIndices[0]))}>
                     + 빈 운동 칸 추가
                   </button>
                 ) : null}
@@ -2829,11 +2827,6 @@ function App() {
                 {hasSavedWorkout ? <button type="button" className="open-daily-recording" onClick={() => { setActiveView('daily'); window.scrollTo({ top: 0, behavior: 'smooth' }) }}>Daily Recording에서 보기 →</button> : null}
               </div> : null}
               {completedCount > 0 ? <button className="clear-unused-btn" onClick={clearWorkoutCompletion}>운동 완료 표시 해제</button> : null}
-              {emptyExerciseIndices.length > 0 && visibleEmptySlotCount > 0 && (
-                <button className="clear-unused-btn" onClick={clearUnusedExercises}>
-                  🗑️ 미사용 운동 제거 <span>({emptyExerciseIndices.length}개)</span>
-                </button>
-              )}
               <div className="session-time-inputs" role="group" aria-label="이미지에 표시할 운동 시간">
                 <label>시작 시간<input type="time" aria-label="운동 시작 시간" value={currentSessionTimes.start} onChange={(event) => setSessionTime('start', event.target.value)} /></label>
                 <label>완료 시간<input type="time" aria-label="운동 완료 시간" value={currentSessionTimes.end} onChange={(event) => setSessionTime('end', event.target.value)} /></label>
@@ -2912,7 +2905,7 @@ function App() {
                     <article className={`history-card ${entry.completed ? '' : 'history-card-pending'}`} key={entry.id}>
                       <div className="history-card-top">
                         <strong>{entry.week} {entry.day}</strong>
-                        <span>{entry.completed ? entry.date : '미완료'}</span>
+                        <span>{entry.completed ? entry.date || '완료' : '미완료'}</span>
                       </div>
                       <div className="history-meta">
                         <span>목표 세트 <strong>{entry.sets || '-'}</strong></span>
@@ -2922,13 +2915,13 @@ function App() {
                       <div className="history-labels">
                         <span>세트</span>
                         <span>중량</span>
-                        <span>반복</span>
+                        <span>반복</span><span>RIR</span>
                       </div>
                       {(entry.completed ? entry.reps : []).map((rep, index) => (
                         <div className="history-set" key={index}>
                           <span>{index + 1}</span>
                           <strong>{entry.setWeights?.[index] ? `${entry.setWeights[index]} ${entry.unit || 'kg'}` : entry.weight ? `${entry.weight} ${entry.unit || 'kg'}` : '-'}</strong>
-                          <span>{rep ? `${rep}회` : '-'}</span>
+                          <span>{rep ? `${rep}회` : '-'}</span><span>{entry.rirs?.[index] || '-'}</span>
                         </div>
                       ))}
                       {entry.memo?.trim() ? <div className="history-memo"><strong>Memo</strong><p>{entry.memo}</p></div> : null}

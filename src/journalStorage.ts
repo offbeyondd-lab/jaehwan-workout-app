@@ -14,8 +14,8 @@ export function validateJournal(value: unknown): DailyRecording[] {
       || (r.comment !== undefined && typeof r.comment !== 'string')
       || typeof r.week !== 'string' || typeof r.day !== 'string' || typeof r.focus !== 'string'
       || typeof r.savedAt !== 'string' || !Number.isFinite(Date.parse(r.savedAt)) || !Array.isArray(r.exercises)
-      || !r.exercises.every((e: { name?: unknown; unit?: unknown; reps?: unknown; weights?: unknown; memo?: unknown }) =>
-        e && typeof e.name === 'string' && typeof e.unit === 'string' && strings(e.reps) && strings(e.weights)
+      || !r.exercises.every((e: { name?: unknown; unit?: unknown; reps?: unknown; rirs?: unknown; weights?: unknown; memo?: unknown }) =>
+        e && typeof e.name === 'string' && typeof e.unit === 'string' && strings(e.reps) && strings(e.weights) && (e.rirs === undefined || strings(e.rirs))
         && (e.memo === undefined || typeof e.memo === 'string'))) {
       throw new Error('읽을 수 없는 운동 기록이 있습니다. 원본 데이터는 변경하지 않았습니다.')
     }

@@ -1,4 +1,4 @@
-export const workspaceKeys = ['workout-program-info', 'workout-reps', 'workout-set-weights', 'workout-overrides', 'workout-names', 'workout-exercise-muscles', 'workout-memos', 'workout-hidden-memos', 'workout-completed', 'workout-day-muscles', 'workout-day-focuses', 'workout-exercise-orders', 'workout-visible-empty-slots', 'workout-selected-week', 'workout-selected-day'] as const
+export const workspaceKeys = ['workout-program-info', 'workout-reps', 'workout-rirs', 'workout-set-weights', 'workout-overrides', 'workout-names', 'workout-exercise-muscles', 'workout-memos', 'workout-hidden-memos', 'workout-completed', 'workout-day-muscles', 'workout-day-focuses', 'workout-exercise-orders', 'workout-visible-empty-slots', 'workout-selected-week', 'workout-selected-day'] as const
 export type ProgramArchive = { id: string; label: string; values: Record<string, unknown> }
 export const blankProgram = (name: string, duration: number, weeks: string[], slots: number[]) => {
   if (!name.trim() || !Number.isInteger(duration) || duration < 1 || duration > weeks.length) throw new Error('프로그램 이름과 기간을 확인해주세요.')
@@ -25,6 +25,7 @@ export function switchProgram(storage: Pick<Storage, 'getItem' | 'setItem' | 're
   const previous = workspaceKeys.map(key => [key, storage.getItem(key)] as const)
   try {
     for (const key of workspaceKeys) {
+      if (key === 'workout-rirs' && !(key in next)) { storage.setItem(key, '{}'); continue }
       if (!(key in next)) throw new Error('프로그램 보관 데이터가 불완전합니다.')
       storage.setItem(key, JSON.stringify(next[key]))
     }
