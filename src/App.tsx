@@ -242,6 +242,38 @@ const estimatedStartWeightFromOneRm = (oneRm: string) => {
 const templateStartWeight = (exercise: Pick<TemplateExercise, 'name' | 'oneRm'>) =>
   estimatedStartWeightFromOneRm(exercise.oneRm ?? '') || initialHypertrophyWeight(exercise.name)
 
+function DailySetGrid({ exercise, index, templates }: {
+  exercise: DailyRecording['exercises'][number]
+  index: number
+  templates: MuscleTemplate[]
+}) {
+  const identity = exerciseIdentity(exercise.name)
+  const matches = templates.filter(group => group.exercises.some(item => exerciseIdentity(item.name) === identity))
+  const muscle = matches.length === 1 ? matches[0].name : ''
+  const rows = [
+    { label: exercise.unit || '중량', values: exercise.weights },
+    { label: '횟수', values: exercise.reps },
+    { label: 'RIR', values: exercise.rirs ?? [] },
+  ]
+  const count = Math.max(5, ...rows.map(row => row.values.length))
+  return (
+    <section className="daily-set-grid">
+      <h4><span>{String(index + 1).padStart(2, '0')}</span>{exercise.name}{muscle && <small>{muscle}</small>}</h4>
+      {Array.from({ length: Math.ceil(count / 5) }, (_, group) => {
+        const slots = Array.from({ length: 5 }, (_, i) => group * 5 + i)
+        return <table key={group} aria-label={exercise.name + ' 세트 기록'}>
+          <thead><tr><th scope="col">세트</th>{slots.map(i => <th scope="col" key={i}>S{i + 1}</th>)}</tr></thead>
+          <tbody>{rows.map(row => <tr key={row.label}>
+            <th scope="row">{row.label}</th>
+            {slots.map(i => <td key={i}>{row.values[i]?.trim() || '–'}</td>)}
+          </tr>)}</tbody>
+        </table>
+      })}
+      {exercise.memo?.trim() && <p>{exercise.memo.trim()}</p>}
+    </section>
+  )
+}
+
 function App() {
   const [activeView, setActiveView] = useState<'workout' | 'summary' | 'template' | 'daily'>(() => readStorage('workout-active-view', 'workout'))
   const [selectedWeek, setSelectedWeek] = useState(() => readStorage('workout-selected-week', 'W1'))
@@ -2108,7 +2140,10 @@ function App() {
                     <button onClick={saveDailyDate} disabled={!isRecordingDate(dailyEdit.date)}>날짜 저장</button>
                     <button onClick={() => setDailyEdit(null)}>취소</button>
                   </div> : null}
-                  {record.exercises.map((exercise, index) => <p className="daily-exercise" key={index}>{formatDailyExercise(exercise, index)}</p>)}                  <div className="daily-comment">
+                  {record.exercises.map((exercise, index) => (
+                    <DailySetGrid key={index} exercise={exercise} index={index} templates={templates} />
+                  ))}
+                  <div className="daily-comment">
                     {record.comment?.trim() ? <p className="saved-comment"><strong>Comment</strong>{'\n'}{record.comment}</p> : null}
                     {commentEdit?.id === record.id ? <form onSubmit={event => {
                       event.preventDefault()

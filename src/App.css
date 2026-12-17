@@ -628,3 +628,15 @@ footer { display: flex; justify-content: space-between; border-top: 1px solid va
 .set-record-column .set-rir-input { width: 80%; justify-self: center; padding: 1px; font-size: 12px; border-radius: 3px; }
 .set-rir-input::placeholder { font-size: 10px; color: #aaa; }
 .history-card .history-labels, .history-card .history-set { display: grid; grid-template-columns: .65fr 1.5fr 1fr .75fr; gap: 6px; }
+
+.daily-set-grid { padding: 12px 0; border-top: 1px solid var(--line); user-select: text; overflow-wrap: anywhere; }
+.daily-set-grid h4 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 4px; font-size: 15px; line-height: 1.35; color: var(--ink); }
+.daily-set-grid h4 span { color: #bde85a; font-size: 12px; font-variant-numeric: tabular-nums; }
+.daily-set-grid h4 small { flex: none; margin-left: auto; font-size: 11px; font-weight: 500; color: var(--muted); }
+.daily-set-grid table { width: 100%; max-width: 580px; table-layout: fixed; border-spacing: 3px; border-collapse: separate; text-align: center; font-variant-numeric: tabular-nums; }
+.daily-set-grid th { color: var(--muted); font-size: 11px; font-weight: 500; padding: 0; text-align: center; }
+.daily-set-grid th:first-child { width: 34px; text-align: left; }
+.daily-set-grid td { padding: 3px 0; line-height: 1.25; font-size: 12px; color: #d7d8d3; background: #10110f; border: 1px solid #353631; }
+.daily-set-grid tbody tr:nth-child(2) td { font-size: 14px; color: var(--ink); font-weight: 700; }
+.daily-set-grid tbody tr:last-child td { padding: 2px 0; font-size: 11px; border-radius: 3px; }
+.daily-set-grid p { margin: 5px 0 0; padding-left: 9px; border-left: 2px solid #45463f; color: #bfc0b9; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
