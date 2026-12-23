@@ -1,7 +1,8 @@
+import { deviceKey, deviceCode, decodePlans, installPlans, type Delivery } from './coachSync'
 import { parseDayPlan } from './dayPlan'
 import { blankProgram, switchProgram } from './newProgram'
 import type { ProgramArchive } from './newProgram'
-import { useEffect, useRef, useState } from 'react'
+import { useEffectEvent, useEffect, useRef, useState } from 'react'
 import './App.css'
 import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, formatDailyRecordings, upsertDailyRecording, assignExerciseSlots, historyMemoFor, recordingCalendarDays, shiftRecordingMonth, recordingsOnDate, recordingCountsByDate } from './dailyRecording'
 import type { DailyRecording } from './dailyRecording'
@@ -19,7 +20,7 @@ type WorkoutDay = { title: string; focus: string; exercises: Exercise[] }
 type RepRecords = Record<string, string[]>
 type SetWeightRecords = Record<string, string[]>
 type WeightUnit = 'kg' | 'lb' | '칸' | '장' | '표시'
-type ExerciseOverrides = Record<string, { sets: string; weight: string; unit?: WeightUnit }>
+type ExerciseOverrides = Record<string, { editedByHand?: boolean; coach?: {name:string;focus:string;reps:string[];rir:string[]}; sets: string; weight: string; unit?: WeightUnit }>
 type HistoryEntry = { id: string; name: string; date: string; week: string; day: string; sets: string | number; weight: string; setWeights?: string[]; unit?: WeightUnit; reps: string[]; rirs?: string[]; completed?: boolean; memo?: string }
 type ExerciseUndoSnapshot = {
   week: string
@@ -432,7 +433,8 @@ function App() {
   const [templateSearchFilter, setTemplateSearchFilter] = useState('')
 
   const day = workoutDays[selectedDay]
-  const currentFocus = dayFocuses[selectedDay] || day.focus
+  const coachedFocus = (index:number) => overrides[selectedWeek+"-"+index+"-0"]?.coach?.focus
+  const currentFocus = coachedFocus(selectedDay) || dayFocuses[selectedDay] || day.focus
   const currentSelectedMuscles = dayMuscles[selectedDay] || []
 
   const keyFor = (week: string, dayIndex: number, exerciseIndex: number) => `${week}-${dayIndex}-${exerciseIndex}`
@@ -837,6 +839,64 @@ function App() {
     } catch {
       setProgramActionError('프로그램을 전환하지 못했습니다. 저장 공간을 확인해주세요. 기존 작업은 프로그램 보관함에서 복원할 수 있습니다.')
     }
+  }
+
+  const [coachCode, setCoachCode] = useState('')
+  const [linked, setLinked] = useState(() => !!readStorage<string>(deviceKey,''))
+  const [coachStatus,setCoachStatus] = useState(() => readStorage<string>('ljh-coach-status',''))
+  const syncTicket = useRef(0)
+  const receiveCoach = useEffectEvent((delivery:Delivery) => {
+    if (saveError.current || journalLoad.error) {
+      setCoachStatus('저장 상태를 확인해주세요. 기존 기록은 유지됩니다.')
+      return
+    }
+    const result = installPlans(localStorage,getSavedValues(),programArchives,delivery)
+    if(result==='reload') window.location.reload()
+    else setCoachStatus(result || readStorage<string>('ljh-coach-status','최신 계획 확인됨'))
+  })
+  useEffect(() => {
+    const check = async () => {
+      const code = readStorage<string>(deviceKey,'')
+      if(!code || document.hidden) return
+      const id=++syncTicket.current
+      try {
+        const res=await fetch(import.meta.env.BASE_URL+'coach.json?v='+Date.now(),{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(15000)})
+        if(!res.ok) throw Error('fetch')
+        const delivery=await decodePlans(code,await res.json())
+        if(id!==syncTicket.current || document.hidden) return
+        if(document.activeElement?.matches('input,textarea,[contenteditable]')) {
+          setCoachStatus('입력 중 · 다음에 열 때 계획 확인')
+          return
+        }
+        receiveCoach(delivery)
+      } catch {
+        if(id===syncTicket.current) setCoachStatus('코칭 확인 실패 · 연결과 저장 공간을 확인한 뒤 앱을 다시 열어주세요.')
+      }
+    }
+    const invalidate=()=>{syncTicket.current++}
+    void check()
+    document.addEventListener('visibilitychange',check)
+    window.addEventListener('online',check)
+    document.addEventListener('input',invalidate)
+    return ()=>{
+      invalidate()
+      document.removeEventListener('visibilitychange',check)
+      window.removeEventListener('online',check)
+      document.removeEventListener('input',invalidate)
+    }
+  },[linked])
+  const connectCoach = async () => {
+    const code=deviceCode(coachCode)
+    setCoachStatus('연결 확인 중…')
+    try {
+      const res=await fetch(import.meta.env.BASE_URL+'coach.json?v='+Date.now(),{cache:'no-store',credentials:'omit'})
+      if(!res.ok) throw Error('fetch')
+      await decodePlans(code,await res.json())
+      localStorage.setItem(deviceKey,JSON.stringify(code))
+      setCoachCode('')
+      setCoachStatus('연결됨 · 계획 확인 중')
+      setLinked(true)
+    } catch { setCoachStatus('연결 실패 · 연결 코드와 인터넷을 확인해주세요.') }
   }
 
   const [planText, setPlanText] = useState('')
@@ -1310,8 +1370,13 @@ function App() {
   }
 
   const updateRep = (index: number, setIndex: number, value: string) => setReps((current) => { const next = [...(current[currentKey(index)] ?? emptyReps())]; next[setIndex] = value; return { ...current, [currentKey(index)]: next } })
+  const protectManualInput = (index:number) => {
+    const key=currentKey(index)
+    setOverrides(old => old[key]?.editedByHand ? old : {...old,[key]:{...(old[key] ?? settingsFor(day.exercises[index],selectedWeek,selectedDay,index)),editedByHand:true}})
+  }
   const updateSetWeight = (index: number, setIndex: number, value: string) => {
     const key = currentKey(index)
+    protectManualInput(index)
     const nextWeights = setWeightsFor(selectedWeek, selectedDay, index)
     nextWeights[setIndex] = value
     setSetWeights((current) => ({ ...current, [key]: nextWeights }))
@@ -2447,6 +2512,15 @@ function App() {
       {activeView === 'workout' ? (
         <>
           <section className="routine-toolbar" aria-label="주차 루틴 관리">
+            <div style={{gridColumn:'1 / -1',width:'100%',boxSizing:'border-box',border:'1px solid #58613d',padding:12,borderRadius:8,marginBottom:10}}>
+              <strong style={{color:'#c2ee62'}}>GPT 코칭 · {linked?'자동 연결됨':'처음 한 번 연결'}</strong>
+              {!linked && <form onSubmit={event=>{event.preventDefault();document.activeElement instanceof HTMLElement && document.activeElement.blur();void connectCoach()}} style={{display:'flex',gap:6,marginTop:8}}>
+                <input type="password" aria-label="코칭 연결 코드" placeholder="연결 코드 붙여넣기" autoComplete="off" value={coachCode} onChange={event=>setCoachCode(event.target.value)} style={{minWidth:0,flex:1,fontSize:16}}/>
+                <button type="submit" disabled={!coachCode.trim()}>연결</button>
+              </form>}
+              <small style={{display:'block',marginTop:6}}>{linked?'흐린 횟수와 RIR은 목표입니다.':'연결하면 기존 구성을 보관하고 수행 기록이 없는 날에만 계획을 적용합니다.'}</small>
+              {coachStatus && <p role="status">{coachStatus}</p>}
+            </div>
             <div className="routine-toolbar-heading">
               <strong className="current-routine-name">{currentProgram?.name ?? matchedRoutine?.name ?? '새 루틴 작성'}</strong>
               <span>{currentProgram ? `${programWeek} / ${currentProgram.durationWeeks}주차` : `${selectedWeek} · 기간 미설정`} · 7일 · {savedWeekExerciseCount}종목</span>
@@ -2609,7 +2683,7 @@ function App() {
               >
                 {index < 5 ? <span className="day-drag-grip" aria-hidden="true" onPointerDown={(event) => handleWorkoutDayDragStart(event, index)} onClick={(event) => event.stopPropagation()}>⠿</span> : null}
                 <span className="day-title">{workout.title}{dayIsCompleted(selectedWeek, index) && <span className="day-complete-badge" role="img" aria-label="완료">✓</span>}</span>
-                <strong>{dayFocuses[index] || workout.focus}</strong>
+                <strong>{coachedFocus(index) || dayFocuses[index] || workout.focus}</strong>
               </button>
             ))}
           </nav>
@@ -2685,6 +2759,7 @@ function App() {
                   const hasName = name.trim() !== ''
                   const locked = !!completed[key]
                   const settings = settingsFor(exercise, selectedWeek, selectedDay, index)
+                  const goal = overrides[key]?.coach?.name === name ? overrides[key].coach : undefined
                   const record = recordsFor(selectedWeek, selectedDay, index)
                   const volume = volumeFor(exercise, selectedWeek, selectedDay, index)
                   const rowClassName = [
@@ -2829,11 +2904,11 @@ function App() {
                               <input disabled={locked}
                                 className="set-rep-input"
                                 aria-label={`${name} S${setIndex + 1} 반복 수`}
-                                placeholder={`S${setIndex + 1}`}
+                                placeholder={goal?.reps[setIndex] ?? `S${setIndex + 1}`}
                                 value={value}
                                 onChange={(event) => updateRep(index, setIndex, event.target.value)}
                               />
-                              <input disabled={locked} className="set-rir-input" inputMode="decimal" placeholder="RIR"
+                              <input disabled={locked} className="set-rir-input" inputMode="decimal" placeholder={goal?.rir[setIndex] ?? "RIR"}
                                 aria-label={`${name} S${setIndex + 1} RIR`} value={rirs[key]?.[setIndex] ?? ''}
                                 onChange={event => {
                                   const value = event.target.value.replace(',', '.')
@@ -2883,7 +2958,7 @@ function App() {
                           <input disabled={locked}
                             placeholder="특이 사항"
                             value={memos[key] ?? ''}
-                            onChange={(event) => setMemos((current) => ({ ...current, [key]: event.target.value }))}
+                            onChange={(event) => { protectManualInput(index); const text=event.target.value; setMemos(current => ({ ...current, [key]: text })) }}
                           />
                         </label>
                       )}

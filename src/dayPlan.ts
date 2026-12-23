@@ -11,8 +11,9 @@ export function parseDayPlan(raw: string) {
     if (!weights) return null
     const values = weights[1].split('/')
     if (![reps,rir].every(s => s.split('/').length === values.length && s.split('/').every(n => /^\d+(?:~\d+)?$/.test(n)))) return null
-    exercises.push({ muscle, name, unit: weights[2], values, memo: '목표 ' + reps + '회 · RIR ' + rir + ' · 휴식 ' + rest + '초\n' + note })
+    exercises.push({ muscle, name, unit: weights[2], values, targets: reps.split('/'), effort: rir.split('/'), memo: '목표 ' + reps + '회 · RIR ' + rir + ' · 휴식 ' + rest + '초\n' + note })
   }
   return { week: match[1], dayIndex: Number(match[2])-1, focus: match[3], exercises }
 }
+
 
