@@ -304,6 +304,7 @@ function App() {
   const availableSavedRoutines = (savedRoutines.some((routine) => routine.id === builtInCoachingRoutine.id)
     ? savedRoutines : [builtInCoachingRoutine, ...savedRoutines]).filter(routine => !hiddenRoutineIds.includes(routine.id))
   const [selectedSavedRoutineId, setSelectedSavedRoutineId] = useState('')
+  const [showRoutineTools, setShowRoutineTools] = useState(false)
   const [showNewProgram, setShowNewProgram] = useState(false)
   const [newProgramName, setNewProgramName] = useState('')
   const [newProgramDuration, setNewProgramDuration] = useState('12')
@@ -2145,12 +2146,20 @@ function App() {
           </button>
           <select
             aria-label="운동 주차 선택"
+            style={activeView === 'workout' ? { gridColumn: '1 / 3' } : undefined}
             className={activeView === 'workout' ? 'week-select active' : 'week-select'}
             value={selectedWeek}
-            onChange={(event) => { setDraftSlot(null); setSelectedWeek(event.target.value); setProgramDraft(null); setActiveView('workout') }}
+            onChange={(event) => { setDraftSlot(null); setSelectedWeek(event.target.value); setShowRoutineTools(false); setProgramDraft(null); setActiveView('workout') }}
           >
             {weeks.map((week) => <option key={week} value={week}>{week}</option>)}
           </select>
+          {activeView === 'workout' && (
+            <button type="button" aria-expanded={showRoutineTools} aria-controls="routine-tools"
+              style={{height: 48, borderRadius: 6, gap: 6, fontSize: 13}}
+              onClick={() => { setShowRoutineTools(!showRoutineTools); setProgramDraft(null) }}>
+              루틴 관리 <span aria-hidden="true">{showRoutineTools ? '▴' : '▾'}</span>
+            </button>
+          )}
         </div>
       </section>
 
@@ -2524,7 +2533,7 @@ function App() {
       {/* --- VIEW 3: WORKOUT LOG DAY VIEW --- */}
       {activeView === 'workout' ? (
         <>
-          <section className="routine-toolbar" aria-label="주차 루틴 관리">
+          <section id="routine-tools" className="routine-toolbar" aria-label="주차 루틴 관리" style={showRoutineTools ? undefined : { display: 'none' }}>
             <div className="routine-toolbar-heading">
               <strong className="current-routine-name">{currentProgram?.name ?? matchedRoutine?.name ?? '새 루틴 작성'}</strong>
               <span>{currentProgram ? `${programWeek} / ${currentProgram.durationWeeks}주차` : `${selectedWeek} · 기간 미설정`} · 7일 · {savedWeekExerciseCount}종목</span>
@@ -3001,7 +3010,7 @@ function App() {
       ) : null}
 
       <footer>
-        <span>LJH TRAINING LOG · v1.0.44</span>
+        <span>LJH TRAINING LOG · v1.0.45</span>
         <span>입력 내용은 이 브라우저에 자동 저장됩니다.</span>
       </footer>
 
