@@ -138,16 +138,26 @@ export function fillTargets(actual: string[] | undefined, goal: string[], perfor
     actual?.[i]?.trim() ? actual[i] : (goal[i] && performed(i) ? goal[i] : ''))
 }
 
+export function memoTargets(memo?:string) {
+  const m = memo?.match(/^\s*목표\s*([\d /]+)회\s*·\s*RIR\s*([\d.~ /]+)\s*·\s*휴식/)
+  if (!m) return
+  const targets = m[1].split('/').map(x=>x.trim())
+  const effort = m[2].split('/').map(x=>x.replace(/\s/g,''))
+  if (targets.length === effort.length && targets.every(x=>/^\d+$/.test(x)) &&
+      effort.every(x=>/^\d+(?:\.\d+)?(?:~\d+(?:\.\d+)?)?$/.test(x))) return {targets,effort}
+}
+
 export function restorePullTargets(records: DailyRecording[], plan: {name:string;targets:string[];effort:string[]}[]) {
-  const matches = records.filter(r => r.date === '2026-12-23' && r.week === 'W3' && r.day === 'Day 2'
-    && r.focus === '당기기 A' && r.exercises.length === plan.length
-    && plan.every(p => r.exercises.some(e => e.name === p.name)))
+  const key = (s:string) => s.replace(/\s/g,'')
+  const matches = records.filter(r => r.date === '2026-12-23' && key(r.week) === 'W3' && key(r.day) === 'Day2'
+    && key(r.focus) === '당기기A')
   if (matches.length !== 1) return
   const record = matches[0]
   const exercises = record.exercises.map(ex => {
-    const target = plan.find(p=>p.name === ex.name)!
-    return {...ex, reps:fillTargets(ex.reps,target.targets,()=>true), rirs:fillTargets(ex.rirs, target.effort, ()=>true)}
+    const target = memoTargets(ex.memo) ?? plan.find(p=>key(p.name) === key(ex.name))
+    if (!target) return ex
+    return {...ex, reps:fillTargets(ex.reps,target.targets,()=>true), rirs:fillTargets(ex.rirs,target.effort,i=>ex.reps[i]?.trim()!=='0')}
   })
-  if (exercises.every((ex,i)=>ex.reps.every((v,j)=>v===(record.exercises[i].reps[j] ?? '')) && ex.rirs.every((v,j)=>v===(record.exercises[i].rirs?.[j] ?? '')))) return
+  if (exercises.every((ex,i)=>ex.reps.every((v,j)=>v===(record.exercises[i].reps[j] ?? '')) && (ex.rirs ?? []).every((v,j)=>v===(record.exercises[i].rirs?.[j] ?? '')))) return
   return {...record, exercises}
 }

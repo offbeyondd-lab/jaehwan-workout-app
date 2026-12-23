@@ -1,9 +1,10 @@
+import { useMemo } from 'react'
 import { parseDayPlan } from './dayPlan'
 import { blankProgram, switchProgram } from './newProgram'
 import type { ProgramArchive } from './newProgram'
 import { useEffectEvent, useEffect, useRef, useState } from 'react'
 import './App.css'
-import { fillTargets, restorePullTargets, recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, formatDailyRecordings, upsertDailyRecording, assignExerciseSlots, historyMemoFor, recordingCalendarDays, shiftRecordingMonth, recordingsOnDate, recordingCountsByDate } from './dailyRecording'
+import { memoTargets, fillTargets, restorePullTargets, recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, formatDailyRecordings, upsertDailyRecording, assignExerciseSlots, historyMemoFor, recordingCalendarDays, shiftRecordingMonth, recordingsOnDate, recordingCountsByDate } from './dailyRecording'
 import type { DailyRecording } from './dailyRecording'
 import { readJournal, writeJournal, journalBackups, parseJournalFile, mergeJournal } from './journalStorage'
 import { serializeRoutine, parseRoutineFile, addImportedRoutine, syncRoutineTemplates, exerciseIdentity } from './routineSharing'
@@ -360,7 +361,9 @@ function App() {
   const [journalLoad] = useState(() => readJournal(localStorage))
   const journalRaw = useRef(journalLoad.raw)
   const saveError = useRef('')
-  const [dailyRecordings, setDailyRecordings] = useState<DailyRecording[]>(journalLoad.records)
+  const [storedDaily, setDailyRecordings] = useState<DailyRecording[]>(journalLoad.records)
+  const repaired = useMemo(()=>restorePullTargets(storedDaily,pullPlan?.exercises ?? []),[storedDaily])
+  const dailyRecordings = useMemo(()=>repaired ? storedDaily.map(r=>r.id===repaired.id ? repaired : r) : storedDaily,[storedDaily,repaired])
   const [dailySelectedDate, setDailySelectedDate] = useState(() => recordingDate())
   const [journalImport, setJournalImport] = useState<DailyRecording[] | null>(null)
   const [dailyRecordMessage, setDailyRecordMessage] = useState('')
@@ -1626,10 +1629,10 @@ function App() {
     } finally { setImageExporting(false) }
   }
 
-  const repairedPull = useRef(false)
+  const repairedPull = useRef<DailyRecording[]>(null)
   const repairPull = useEffectEvent(() => {
-    if (journalLoad.error || !pullPlan || saveError.current) return
-    const repaired = restorePullTargets(dailyRecordings,pullPlan.exercises)
+    if (journalLoad.error) return
+
     if (!repaired) return
     const nextDaily = dailyRecordings.map(r=>r.id===repaired.id ? repaired : r)
     const nextRirs = {...rirs}, nextReps = {...reps}
@@ -1642,9 +1645,9 @@ function App() {
       if(completed[key] && names[key]===ex.name && overrides[key]?.coach?.name===ex.name &&
           !history.some(other=>other.id!==h.id && other.week===h.week && other.day===h.day && other.name===h.name)){
         nextReps[key] = fillTargets(reps[key],ex.reps,()=>true)
-        nextRirs[key] = fillTargets(rirs[key],ex.rirs,()=>true)
+        nextRirs[key] = fillTargets(rirs[key],ex.rirs ?? [],()=>true)
       }
-      return {...h,reps:fillTargets(h.reps,ex.reps,()=>true),rirs:fillTargets(h.rirs,ex.rirs,()=>true)}
+      return {...h,reps:fillTargets(h.reps,ex.reps,()=>true),rirs:fillTargets(h.rirs,ex.rirs ?? [],()=>true)}
     })
     if (!persistAppData({'workout-history':nextHistory,'workout-reps':nextReps,'workout-rirs':nextRirs}, nextDaily)) {
       setDailyManageMessage(saveError.current || '횟수·RIR 복구 저장 실패')
@@ -1656,10 +1659,10 @@ function App() {
     setRirs(nextRirs)
   })
   useEffect(()=>{
-    if(repairedPull.current) return
-    repairedPull.current=true
+    if(!repaired || repairedPull.current===storedDaily) return
+    repairedPull.current=storedDaily
     repairPull()
-  },[])
+  },[storedDaily,repaired])
 
   const finishWorkout = () => {
     if (!configuredCount) return
@@ -1676,9 +1679,10 @@ function App() {
       const settings = overrides[key]
       const goal = settings?.coach
       const same = goal && goal.name === displayName(day.exercises[index],index)
-      const inPlan = (i:number) => i < Number(settings?.sets)
-      nextReps[key] = fillTargets(recordsFor(selectedWeek,selectedDay,index),same ? goal.reps : [],inPlan)
-      nextRirs[key] = fillTargets(rirs[key],same ? goal.rir : [],i=>inPlan(i) && Number(nextReps[key][i])>0)
+      const fallback = !goal ? memoTargets(memos[key]) : undefined
+      const inPlan = (i:number) => i < Number(settings?.sets ?? fallback?.targets.length)
+      nextReps[key] = fillTargets(recordsFor(selectedWeek,selectedDay,index),same ? goal.reps : fallback?.targets ?? [],inPlan)
+      nextRirs[key] = fillTargets(rirs[key],same ? goal.rir : fallback?.effort ?? [],i=>inPlan(i) && Number(nextReps[key][i])>0)
     })
     const entry: DailyRecording = {
       id: crypto.randomUUID(), date, week: selectedWeek,
@@ -2997,7 +3001,7 @@ function App() {
       ) : null}
 
       <footer>
-        <span>LJH TRAINING LOG · v1.0.0</span>
+        <span>LJH TRAINING LOG · v1.0.44</span>
         <span>입력 내용은 이 브라우저에 자동 저장됩니다.</span>
       </footer>
 
