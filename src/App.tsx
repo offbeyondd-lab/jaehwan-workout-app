@@ -3,12 +3,20 @@ import { blankProgram, switchProgram } from './newProgram'
 import type { ProgramArchive } from './newProgram'
 import { useEffectEvent, useEffect, useRef, useState } from 'react'
 import './App.css'
-import { recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, formatDailyRecordings, upsertDailyRecording, assignExerciseSlots, historyMemoFor, recordingCalendarDays, shiftRecordingMonth, recordingsOnDate, recordingCountsByDate } from './dailyRecording'
+import { fillTargets, restorePullTargets, recordingDate, recordingDateLabel, isRecordingDate, changeDailyRecordingDate, formatDailyExercise, formatDailyRecordings, upsertDailyRecording, assignExerciseSlots, historyMemoFor, recordingCalendarDays, shiftRecordingMonth, recordingsOnDate, recordingCountsByDate } from './dailyRecording'
 import type { DailyRecording } from './dailyRecording'
 import { readJournal, writeJournal, journalBackups, parseJournalFile, mergeJournal } from './journalStorage'
 import { serializeRoutine, parseRoutineFile, addImportedRoutine, syncRoutineTemplates, exerciseIdentity } from './routineSharing'
 import type { SavedRoutine } from './routineSharing'
 import coachingProgram from './gptCoachingProgram.json'
+
+const pullPlan = parseDayPlan(`W3 D2 당기기 A
+등|바벨 로우|80/75/75kg|7/9/8|2/2/1~2|180|준비 40×10, 60×6, 70×3. 몸통 각도 고정
+등|풀업|0kg|7|2|120|맨몸
+등|케이블 랫풀다운|100/90/90lb|9/11/10|2/2/1~2|120|준비 60lb×6. 같은 기구에서만 100lb
+등|암풀다운|45/45kg|9/8|2/2|90|동일 기구 기준
+이두|바벨컬|25/25/25kg|10/9/8|2/2/1|120|준비 15×8. 반동 없이 8회 미달 시 다음 세트 감량
+어깨|덤벨 리버스 플라이|8/8kg|15/15|2/2|90|준비 6×8. 한 손 기준, 반동 없이`)
 
 const builtInCoachingRoutine = parseRoutineFile(JSON.stringify(coachingProgram))
 builtInCoachingRoutine.durationWeeks = 12
@@ -844,13 +852,7 @@ function App() {
         setProgramActionError('저장 상태를 확인할 수 없어 기존 운동 구성을 유지했습니다.')
         return
       }
-      const plan = parseDayPlan(`W3 D2 당기기 A
-등|바벨 로우|80/75/75kg|7/9/8|2/2/1~2|180|준비 40×10, 60×6, 70×3. 몸통 각도 고정
-등|풀업|0kg|7|2|120|맨몸
-등|케이블 랫풀다운|100/90/90lb|9/11/10|2/2/1~2|120|준비 60lb×6. 같은 기구에서만 100lb
-등|암풀다운|45/45kg|9/8|2/2|90|동일 기구 기준
-이두|바벨컬|25/25/25kg|10/9/8|2/2/1|120|준비 15×8. 반동 없이 8회 미달 시 다음 세트 감량
-어깨|덤벨 리버스 플라이|8/8kg|15/15|2/2|90|준비 6×8. 한 손 기준, 반동 없이`)
+      const plan = pullPlan
       if(!plan) return
       const nextNames={...names}, nextMuscles={...exerciseMuscles}, nextMemos={...memos}, nextHidden={...hiddenMemoFields}
       const nextOverrides={...overrides}, nextWeights={...setWeights}
@@ -1624,6 +1626,41 @@ function App() {
     } finally { setImageExporting(false) }
   }
 
+  const repairedPull = useRef(false)
+  const repairPull = useEffectEvent(() => {
+    if (journalLoad.error || !pullPlan || saveError.current) return
+    const repaired = restorePullTargets(dailyRecordings,pullPlan.exercises)
+    if (!repaired) return
+    const nextDaily = dailyRecordings.map(r=>r.id===repaired.id ? repaired : r)
+    const nextRirs = {...rirs}, nextReps = {...reps}
+    const nextHistory = history.map(h => {
+      const prefix = 'daily-'+repaired.id+'-'
+      if (!h.id.startsWith(prefix)) return h
+      const ex = repaired.exercises.find(e=>e.name===h.name)
+      if (!ex) return h
+      const key = keyFor('W3',1,Number(h.id.slice(prefix.length)))
+      if(completed[key] && names[key]===ex.name && overrides[key]?.coach?.name===ex.name &&
+          !history.some(other=>other.id!==h.id && other.week===h.week && other.day===h.day && other.name===h.name)){
+        nextReps[key] = fillTargets(reps[key],ex.reps,()=>true)
+        nextRirs[key] = fillTargets(rirs[key],ex.rirs,()=>true)
+      }
+      return {...h,reps:fillTargets(h.reps,ex.reps,()=>true),rirs:fillTargets(h.rirs,ex.rirs,()=>true)}
+    })
+    if (!persistAppData({'workout-history':nextHistory,'workout-reps':nextReps,'workout-rirs':nextRirs}, nextDaily)) {
+      setDailyManageMessage(saveError.current || '횟수·RIR 복구 저장 실패')
+      return
+    }
+    setDailyRecordings(nextDaily)
+    setHistory(nextHistory)
+    setReps(nextReps)
+    setRirs(nextRirs)
+  })
+  useEffect(()=>{
+    if(repairedPull.current) return
+    repairedPull.current=true
+    repairPull()
+  },[])
+
   const finishWorkout = () => {
     if (!configuredCount) return
     const now = new Date()
@@ -1633,13 +1670,23 @@ function App() {
       return
     }
     const orderedIndices = currentExerciseOrder.filter((index) => displayName(day.exercises[index], index).trim())
+    const nextRirs = { ...rirs }, nextReps = { ...reps }
+    orderedIndices.forEach(index => {
+      const key = currentKey(index)
+      const settings = overrides[key]
+      const goal = settings?.coach
+      const same = goal && goal.name === displayName(day.exercises[index],index)
+      const inPlan = (i:number) => i < Number(settings?.sets)
+      nextReps[key] = fillTargets(recordsFor(selectedWeek,selectedDay,index),same ? goal.reps : [],inPlan)
+      nextRirs[key] = fillTargets(rirs[key],same ? goal.rir : [],i=>inPlan(i) && Number(nextReps[key][i])>0)
+    })
     const entry: DailyRecording = {
       id: crypto.randomUUID(), date, week: selectedWeek,
       day: day.title, focus: currentFocus, savedAt: now.toISOString(),
       exercises: orderedIndices.map((index) => ({
         name: displayName(day.exercises[index], index),
         unit: settingsFor(day.exercises[index], selectedWeek, selectedDay, index).unit,
-        reps: recordsFor(selectedWeek, selectedDay, index), rirs: rirs[currentKey(index)] ?? emptyReps(),
+        reps: nextReps[currentKey(index)], rirs: nextRirs[currentKey(index)],
         weights: setWeightsFor(selectedWeek, selectedDay, index),
         memo: memos[currentKey(index)] ?? '',
       })),
@@ -1654,16 +1701,18 @@ function App() {
         date: recordingDateLabel(date), week: selectedWeek, day: day.title,
         sets: settings.sets, weight: settings.weight, unit: settings.unit,
         setWeights: setWeightsFor(selectedWeek, selectedDay, index),
-        reps: recordsFor(selectedWeek, selectedDay, index), rirs: rirs[currentKey(index)] ?? emptyReps(),
+        reps: nextReps[currentKey(index)], rirs: nextRirs[currentKey(index)],
         memo: memos[currentKey(index)] ?? '', completed: true,
       }
     })
     const nextHistory = [...entries, ...history.filter((item) => !item.id.startsWith(`daily-${entry.id}-`))]
-    if (!persistAppData({ ...getSavedValues(), 'workout-completed': nextCompleted, 'workout-history': nextHistory }, nextDaily)) {
+    if (!persistAppData({ ...getSavedValues(), 'workout-reps': nextReps, 'workout-rirs': nextRirs, 'workout-completed': nextCompleted, 'workout-history': nextHistory }, nextDaily)) {
       setDailyRecordMessage(saveError.current || '기록을 저장하지 못했습니다.')
       return
     }
     setDailyRecordings(nextDaily)
+    setReps(nextReps)
+    setRirs(nextRirs)
     setHistory(nextHistory)
     setCompleted(nextCompleted)
     setHasSavedWorkout(true)

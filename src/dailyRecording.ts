@@ -79,10 +79,10 @@ export const changeDailyRecordingDate = (records: DailyRecording[], id: string, 
 }
 
 export const formatDailyExercise = (exercise: DailyExercise, index: number) => {
-  const sets = exercise.reps.flatMap((rep, setIndex) => {
-    if (!rep.trim()) return []
+  const sets = Array.from({length:Math.max(exercise.reps.length, exercise.rirs?.length ?? 0)},(_,i)=>exercise.reps[i] ?? '').flatMap((rep, setIndex) => {
+    if (!rep.trim() && !exercise.rirs?.[setIndex]?.trim()) return []
     const weight = exercise.weights[setIndex]?.trim()
-    return [`${weight ? `${weight}${exercise.unit}` : '중량 미입력'} x ${rep.trim()}${exercise.rirs?.[setIndex] ? ` (RIR ${exercise.rirs[setIndex]})` : ''}`]
+    return [`${weight ? `${weight}${exercise.unit}` : '중량 미입력'} x ${rep.trim() || '횟수 미입력'}${exercise.rirs?.[setIndex] ? ` (RIR ${exercise.rirs[setIndex]})` : ''}`]
   })
   const memo = exercise.memo?.trim()
   return `${index + 1}. ${exercise.name} ${sets.length ? sets.join(', ') : '세트 기록 없음'} (${sets.length} set)${memo ? `\n   Memo: ${memo}` : ''}`
@@ -131,4 +131,23 @@ export const historyMemoFor = (
     return record?.exercises.find((exercise) => exercise.name.trim().toLowerCase() === entry.name.trim().toLowerCase())?.memo
   }
   return currentMemo
+}
+
+export function fillTargets(actual: string[] | undefined, goal: string[], performed: (i:number)=>boolean) {
+  return Array.from({ length: Math.max(5, actual?.length ?? 0, goal.length) }, (_, i) =>
+    actual?.[i]?.trim() ? actual[i] : (goal[i] && performed(i) ? goal[i] : ''))
+}
+
+export function restorePullTargets(records: DailyRecording[], plan: {name:string;targets:string[];effort:string[]}[]) {
+  const matches = records.filter(r => r.date === '2026-12-23' && r.week === 'W3' && r.day === 'Day 2'
+    && r.focus === '당기기 A' && r.exercises.length === plan.length
+    && plan.every(p => r.exercises.some(e => e.name === p.name)))
+  if (matches.length !== 1) return
+  const record = matches[0]
+  const exercises = record.exercises.map(ex => {
+    const target = plan.find(p=>p.name === ex.name)!
+    return {...ex, reps:fillTargets(ex.reps,target.targets,()=>true), rirs:fillTargets(ex.rirs, target.effort, ()=>true)}
+  })
+  if (exercises.every((ex,i)=>ex.reps.every((v,j)=>v===(record.exercises[i].reps[j] ?? '')) && ex.rirs.every((v,j)=>v===(record.exercises[i].rirs?.[j] ?? '')))) return
+  return {...record, exercises}
 }
