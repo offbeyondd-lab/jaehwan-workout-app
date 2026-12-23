@@ -19,7 +19,7 @@ type WorkoutDay = { title: string; focus: string; exercises: Exercise[] }
 type RepRecords = Record<string, string[]>
 type SetWeightRecords = Record<string, string[]>
 type WeightUnit = 'kg' | 'lb' | '칸' | '장' | '표시'
-type ExerciseOverrides = Record<string, { editedByHand?: boolean; coach?: {name:string;focus:string;reps:string[];rir:string[]}; sets: string; weight: string; unit?: WeightUnit }>
+type ExerciseOverrides = Record<string, { setChecks?: boolean[]; editedByHand?: boolean; coach?: {name:string;focus:string;reps:string[];rir:string[]}; sets: string; weight: string; unit?: WeightUnit }>
 type HistoryEntry = { id: string; name: string; date: string; week: string; day: string; sets: string | number; weight: string; setWeights?: string[]; unit?: WeightUnit; reps: string[]; rirs?: string[]; completed?: boolean; memo?: string }
 type ExerciseUndoSnapshot = {
   week: string
@@ -455,6 +455,7 @@ function App() {
   const settingsFor = (exercise: Exercise, week: string, dayIndex: number, exerciseIndex: number) => {
     const override = overrides[keyFor(week, dayIndex, exerciseIndex)]
     return {
+      ...override,
       sets: override?.sets ?? (exercise.sets ? exercise.sets.toString() : ''),
       weight: override?.weight ?? (exercise.weight?.toString() ?? ''),
       unit: override?.unit ?? 'kg'
@@ -781,6 +782,7 @@ function App() {
           nextNames[key] = routineExercise.name
           nextExerciseMuscles[key] = routineExercise.muscle
           nextOverrides[key] = {
+            ...(sameExercise ? {setChecks: overrides[key]?.setChecks} : {}),
             sets: routineExercise.sets,
             weight: routineExercise.weight,
             unit: routineExercise.unit
@@ -832,7 +834,7 @@ function App() {
     const matches = (entry: {week:string;day:string}) => entry.week===week && entry.day===workoutDays[d].title
     const occupied = workoutDays[d].exercises.some((_,i)=>{
       const k=keyFor(week,d,i)
-      return completed[k] || overrides[k]?.editedByHand || reps[k]?.some(v=>String(v).trim()) || rirs[k]?.some(v=>String(v).trim())
+      return completed[k] || overrides[k]?.setChecks?.some(Boolean) || overrides[k]?.editedByHand || reps[k]?.some(v=>String(v).trim()) || rirs[k]?.some(v=>String(v).trim())
     })
     if (occupied || history.some(matches) || dailyRecordings.some(matches) ||
         Object.entries(sessionTimes).some(([k,t])=>k.startsWith('W3-1-') && (t.start || t.end))) return
@@ -1061,7 +1063,7 @@ function App() {
       nextNames[targetKey] = sourceName
       nextExerciseMuscles[sourceKey] = ''
       nextExerciseMuscles[targetKey] = muscle
-      nextOverrides[targetKey] = { sets, weight, unit }
+      nextOverrides[targetKey] = { ...overrides[sourceKey], sets, weight, unit }
       nextOverrides[sourceKey] = { sets: '', weight: '', unit: 'kg' }
       nextReps[targetKey] = Array.isArray(reps[sourceKey]) ? [...reps[sourceKey]] : recordsFor(week, sourceDayIndex, sourceSlot)
       nextReps[sourceKey] = emptyReps()
@@ -1405,6 +1407,18 @@ function App() {
       }
     }
   })
+
+  const toggleSetCheck = (index: number, setIndex: number) => {
+    const key = currentKey(index)
+    if (completed[key]) return
+    const defaults = settingsFor(day.exercises[index], selectedWeek, selectedDay, index)
+    setOverrides(old => {
+      const prior = old[key] ?? defaults
+      const setChecks = [...(prior.setChecks ?? Array(5).fill(false))]
+      setChecks[setIndex] = !setChecks[setIndex]
+      return { ...old, [key]: { ...prior, setChecks } }
+    })
+  }
 
   const toggleComplete = (index: number) => setCompleted((current) => ({ ...current, [currentKey(index)]: !current[currentKey(index)] }))
 
@@ -2747,6 +2761,7 @@ function App() {
                                   onChange={(event) => {
                                     const value = event.target.value
                                     if (value.trim()) setDraftSlot(null)
+                                    if (overrides[key]?.setChecks) setOverrides(old => ({ ...old, [key]: { ...old[key], setChecks: undefined } }))
                                     setNames((current) => ({ ...current, [key]: value }))
                                     setExerciseMuscles((current) => ({ ...current, [key]: pickerMuscle }))
                                   }}
@@ -2816,8 +2831,14 @@ function App() {
                             }}>{settings.unit} ↻</button>
                         </div>
                         <div className="set-record-grid">
-                          {record.map((value, setIndex) => (
-                            <div className="set-record-column" key={setIndex}>
+                          {record.map((value, setIndex) => {
+                            const checked = !!settings.setChecks?.[setIndex] || (locked && Number(value) > 0)
+                            return <div className="set-record-column" key={setIndex}>
+                              <button type="button" className="set-check" disabled={locked || !hasName}
+                                aria-label={`${name} ${setIndex + 1}세트 완료`} aria-pressed={checked}
+                                onClick={() => toggleSetCheck(index, setIndex)}>
+                                <span aria-hidden="true">{checked ? '✓' : setIndex + 1}</span>
+                              </button>
                               <input disabled={locked}
                                 className="set-weight-input"
                                 aria-label={`${name} S${setIndex + 1} 중량`}
@@ -2845,7 +2866,7 @@ function App() {
                                   })
                                 }} />
                             </div>
-                          ))}
+                          })}
                         </div>
                       </div>
 
