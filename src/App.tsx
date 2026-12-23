@@ -1,4 +1,3 @@
-import { deviceKey, deviceCode, decodePlans, installPlans, type Delivery } from './coachSync'
 import { parseDayPlan } from './dayPlan'
 import { blankProgram, switchProgram } from './newProgram'
 import type { ProgramArchive } from './newProgram'
@@ -300,7 +299,7 @@ function App() {
   const [newProgramName, setNewProgramName] = useState('')
   const [newProgramDuration, setNewProgramDuration] = useState('12')
   const [programActionError, setProgramActionError] = useState('')
-  const [programArchives] = useState<ProgramArchive[]>(() => readStorage('workout-program-archives', []))
+  const [programArchives,setProgramArchives] = useState<ProgramArchive[]>(() => readStorage('workout-program-archives', []))
   const [archiveId, setArchiveId] = useState('')
   const [routineNameInput, setRoutineNameInput] = useState('')
   const [routineShareMessage, setRoutineShareMessage] = useState('')
@@ -433,7 +432,7 @@ function App() {
   const [templateSearchFilter, setTemplateSearchFilter] = useState('')
 
   const day = workoutDays[selectedDay]
-  const coachedFocus = (index:number) => overrides[selectedWeek+"-"+index+"-0"]?.coach?.focus
+  const coachedFocus = (index:number) => overrides[selectedWeek+"-"+index+"-"+(exerciseOrders[selectedWeek+"-"+index]?.[0] ?? 0)]?.coach?.focus
   const currentFocus = coachedFocus(selectedDay) || dayFocuses[selectedDay] || day.focus
   const currentSelectedMuscles = dayMuscles[selectedDay] || []
 
@@ -743,29 +742,6 @@ function App() {
     alert('완료한 운동이 있습니다. 해당 DAY에서 완료 표시를 해제한 뒤 수정해주세요.')
     return true
   }
-  const restoreCoachingMemos = () => {
-    if (blockCompleted([selectedWeek], [selectedDay])) return
-    const next = { ...memos }
-    let count = 0
-    day.exercises.forEach((exercise, index) => {
-      const identity = exerciseIdentity(displayName(exercise, index))
-      const planned = builtInCoachingRoutine.days[selectedDay]?.exercises.find((item) => exerciseIdentity(item.name) === identity)
-      if (identity && planned?.memo) { next[currentKey(index)] = planned.memo; count++ }
-    })
-    if (!count) { alert('이 DAY에서 GPT 코칭 프로그램과 일치하는 운동이 없습니다.'); return }
-    if (!persistAppData({ ...getSavedValues(), 'workout-memos-before-repair': memos, 'workout-memos': next })) return
-    setMemos(next)
-    setDailyRecordMessage(`${count}개 운동의 코칭 메모를 복구했습니다. 기존 메모는 복구 전 백업에 보관했습니다.`)
-  }
-  const undoMemoRepair = () => {
-    if (blockCompleted([selectedWeek], [selectedDay])) return
-    const backup = readStorage<Record<string, string> | null>('workout-memos-before-repair', null)
-    if (!backup) { alert('복구 전 메모 백업이 없습니다.'); return }
-    const next = { ...memos }
-    day.exercises.forEach((_, index) => { const key = currentKey(index); next[key] = backup[key] ?? '' })
-    if (persistAppData({ ...getSavedValues(), 'workout-memos': next })) setMemos(next)
-  }
-
   const saveProgramInfo = () => {
     if (!validProgramDraft || !programDraft) return
     const next = { ...programs, [selectedWeek]: { ...programDraft, name: programDraft.name.trim() } }
@@ -841,102 +817,72 @@ function App() {
     }
   }
 
-  const [coachCode, setCoachCode] = useState('')
-  const [linked, setLinked] = useState(() => !!readStorage<string>(deviceKey,''))
-  const [coachStatus,setCoachStatus] = useState(() => readStorage<string>('ljh-coach-status',''))
-  const syncTicket = useRef(0)
-  const receiveCoach = useEffectEvent((delivery:Delivery) => {
-    if (saveError.current || journalLoad.error) {
-      setCoachStatus('저장 상태를 확인해주세요. 기존 기록은 유지됩니다.')
-      return
-    }
-    const result = installPlans(localStorage,getSavedValues(),programArchives,delivery)
-    if(result==='reload') window.location.reload()
-    else setCoachStatus(result || readStorage<string>('ljh-coach-status','최신 계획 확인됨'))
-  })
-  useEffect(() => {
-    const check = async () => {
-      const code = readStorage<string>(deviceKey,'')
-      if(!code || document.hidden) return
-      const id=++syncTicket.current
-      try {
-        const res=await fetch(import.meta.env.BASE_URL+'coach.json?v='+Date.now(),{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(15000)})
-        if(!res.ok) throw Error('fetch')
-        const delivery=await decodePlans(code,await res.json())
-        if(id!==syncTicket.current || document.hidden) return
-        if(document.activeElement?.matches('input,textarea,[contenteditable]')) {
-          setCoachStatus('입력 중 · 다음에 열 때 계획 확인')
-          return
-        }
-        receiveCoach(delivery)
-      } catch {
-        if(id===syncTicket.current) setCoachStatus('코칭 확인 실패 · 연결과 저장 공간을 확인한 뒤 앱을 다시 열어주세요.')
-      }
-    }
-    const invalidate=()=>{syncTicket.current++}
-    void check()
-    document.addEventListener('visibilitychange',check)
-    window.addEventListener('online',check)
-    document.addEventListener('input',invalidate)
-    return ()=>{
-      invalidate()
-      document.removeEventListener('visibilitychange',check)
-      window.removeEventListener('online',check)
-      document.removeEventListener('input',invalidate)
-    }
-  },[linked])
-  const connectCoach = async () => {
-    const code=deviceCode(coachCode)
-    setCoachStatus('연결 확인 중…')
+  // One-time upgrade of the legacy four-exercise pull split. Never touch performed days.
+  const upgradePullDay = useEffectEvent(() => {
+    const id = 'pull-a-w3-d2-v1'
+    if (programArchives.some(item => item.id === id)) return
+    const week='W3', d=1
+    const slots=exerciseOrderFor(week,d).filter(i => (names[keyFor(week,d,i)] ?? workoutDays[d].exercises[i].name).trim())
+    const titles=slots.map(i => exerciseIdentity(names[keyFor(week,d,i)] ?? workoutDays[d].exercises[i].name))
+    if (titles.length!==4 || titles[0]!=='바벨로우' || titles[1]!=='풀업' || titles[2]!=='바벨컬') return
+    if (!/플라이|후면|리버스/.test(titles[3])) return
+    const row = setWeightsFor(week,d,slots[0])
+    if (Number(row[0])!==82.5 || Number(row[1])!==80 || Number(row[2])!==80 ||
+        Number(setWeightsFor(week,d,slots[1])[0])!==30) return
+    const matches = (entry: {week:string;day:string}) => entry.week===week && entry.day===workoutDays[d].title
+    const occupied = workoutDays[d].exercises.some((_,i)=>{
+      const k=keyFor(week,d,i)
+      return completed[k] || overrides[k]?.editedByHand || reps[k]?.some(v=>String(v).trim()) || rirs[k]?.some(v=>String(v).trim())
+    })
+    if (occupied || history.some(matches) || dailyRecordings.some(matches) ||
+        Object.entries(sessionTimes).some(([k,t])=>k.startsWith('W3-1-') && (t.start || t.end))) return
     try {
-      const res=await fetch(import.meta.env.BASE_URL+'coach.json?v='+Date.now(),{cache:'no-store',credentials:'omit'})
-      if(!res.ok) throw Error('fetch')
-      await decodePlans(code,await res.json())
-      localStorage.setItem(deviceKey,JSON.stringify(code))
-      setCoachCode('')
-      setCoachStatus('연결됨 · 계획 확인 중')
-      setLinked(true)
-    } catch { setCoachStatus('연결 실패 · 연결 코드와 인터넷을 확인해주세요.') }
-  }
+      if (saveError.current || journalLoad.error || readJournal(localStorage).raw!==journalRaw.current ||
+          (localStorage.getItem('workout-program-archives')??'[]')!==JSON.stringify(programArchives)) {
+        setProgramActionError('저장 상태를 확인할 수 없어 기존 운동 구성을 유지했습니다.')
+        return
+      }
+      const plan = parseDayPlan(`W3 D2 당기기 A
+등|바벨 로우|80/75/75kg|7/9/8|2/2/1~2|180|준비 40×10, 60×6, 70×3. 몸통 각도 고정
+등|풀업|0kg|7|2|120|맨몸
+등|케이블 랫풀다운|100/90/90lb|9/11/10|2/2/1~2|120|준비 60lb×6. 같은 기구에서만 100lb
+등|암풀다운|45/45kg|9/8|2/2|90|동일 기구 기준
+이두|바벨컬|25/25/25kg|10/9/8|2/2/1|120|준비 15×8. 반동 없이 8회 미달 시 다음 세트 감량
+어깨|덤벨 리버스 플라이|8/8kg|15/15|2/2|90|준비 6×8. 한 손 기준, 반동 없이`)
+      if(!plan) return
+      const nextNames={...names}, nextMuscles={...exerciseMuscles}, nextMemos={...memos}, nextHidden={...hiddenMemoFields}
+      const nextOverrides={...overrides}, nextWeights={...setWeights}
+      const order=[...slots,...workoutDays[d].exercises.map((_,i)=>i).filter(i=>!slots.includes(i))]
+      const nextOrders={...exerciseOrders, 'W3-1':order}
+      plan.exercises.forEach((ex,i)=>{
+        const k=keyFor(week,d,order[i])
+        nextNames[k]=ex.name
+        nextMuscles[k]=ex.muscle
+        nextMemos[k]=ex.memo
+        nextHidden[k]=false
+        nextOverrides[k]={sets:String(ex.values.length),weight:ex.values[0],unit:ex.unit as WeightUnit,
+          coach:{name:ex.name,focus:plan.focus,reps:ex.targets,rir:ex.effort}}
+        nextWeights[k]=emptyReps().map((_,j)=>ex.values[j]??'')
+      })
 
-  const [planText, setPlanText] = useState('')
-  const plan = parseDayPlan(planText)
-  const applyDayPlan = () => {
-    if (!plan) return
-    const { week, dayIndex, exercises } = plan
-    const target = workoutDays[dayIndex]
-    const matches = (entry: {week:string;day:string}) => entry.week === week && entry.day === target.title
-    const occupied = target.exercises.some((_, i) => {
-      const k = keyFor(week, dayIndex, i)
-      return completed[k] || reps[k]?.some(v => String(v).trim()) || rirs[k]?.some(v => String(v).trim())
-    })
-    if (journalLoad.error || occupied || dailyRecordings.some(matches) || history.some(matches)
-      || Object.entries(sessionTimes).some(([k,t]) => k.startsWith(week+'-'+dayIndex+'-') && (t.start || t.end))) {
-      setProgramActionError('일지를 확인할 수 없거나 해당 DAY에 기록이 있어 적용하지 않았습니다.')
-      return
+      const current=getSavedValues()
+      const next={...current,'workout-names':nextNames,'workout-exercise-muscles':nextMuscles,
+        'workout-memos':nextMemos,'workout-hidden-memos':nextHidden,'workout-overrides':nextOverrides,
+        'workout-set-weights':nextWeights,'workout-exercise-orders':nextOrders}
+      const backups=switchProgram(localStorage,current,next,programArchives,id,'W3 Day 2 변경 전 · '+formatDate())
+      setProgramArchives(backups)
+      setNames(nextNames); setExerciseMuscles(nextMuscles); setMemos(nextMemos); setHiddenMemoFields(nextHidden)
+      setOverrides(nextOverrides); setSetWeights(nextWeights); setExerciseOrders(nextOrders)
+    } catch {
+      setProgramActionError('기존 프로그램 보관 또는 저장 실패 · 저장 공간을 확인해주세요.')
     }
-    const next = getSavedValues()
-    const fields: Record<string, Record<string, unknown>> = {}
-    for (const field of ['names','exercise-muscles','memos','hidden-memos','overrides','set-weights']) {
-      fields[field] = { ...(next['workout-'+field] as Record<string, unknown>) }
-      next['workout-'+field] = fields[field]
-    }
-    target.exercises.forEach((_, i) => {
-      const k = keyFor(week,dayIndex,i)
-      const ex = exercises[i]
-      fields.names[k] = ex?.name ?? ''
-      fields['exercise-muscles'][k] = ex?.muscle ?? ''
-      fields.memos[k] = ex?.memo ?? ''
-      fields['hidden-memos'][k] = false
-      fields.overrides[k] = { sets: ex ? String(ex.values.length) : '', weight: ex?.values[0] ?? '', unit: ex?.unit ?? 'kg' }
-      fields['set-weights'][k] = emptyReps().map((_, j) => ex?.values[j] ?? '')
-    })
-    next['workout-exercise-orders'] = { ...exerciseOrders, [week+'-'+dayIndex]: target.exercises.map((_,i) => i) }
-    next['workout-selected-week'] = week
-    next['workout-selected-day'] = dayIndex
-    changeProgramWorkspace(next)
-  }
-
+  })
+  const checkedPullDay=useRef(false)
+  useEffect(()=>{
+    if(checkedPullDay.current) return
+    checkedPullDay.current=true
+    upgradePullDay()
+  },[])
 
   const saveCurrentRoutine = () => {
     const name = routineNameInput.trim()
@@ -2512,15 +2458,6 @@ function App() {
       {activeView === 'workout' ? (
         <>
           <section className="routine-toolbar" aria-label="주차 루틴 관리">
-            <div style={{gridColumn:'1 / -1',width:'100%',boxSizing:'border-box',border:'1px solid #58613d',padding:12,borderRadius:8,marginBottom:10}}>
-              <strong style={{color:'#c2ee62'}}>GPT 코칭 · {linked?'자동 연결됨':'처음 한 번 연결'}</strong>
-              {!linked && <form onSubmit={event=>{event.preventDefault();document.activeElement instanceof HTMLElement && document.activeElement.blur();void connectCoach()}} style={{display:'flex',gap:6,marginTop:8}}>
-                <input type="password" aria-label="코칭 연결 코드" placeholder="연결 코드 붙여넣기" autoComplete="off" value={coachCode} onChange={event=>setCoachCode(event.target.value)} style={{minWidth:0,flex:1,fontSize:16}}/>
-                <button type="submit" disabled={!coachCode.trim()}>연결</button>
-              </form>}
-              <small style={{display:'block',marginTop:6}}>{linked?'흐린 횟수와 RIR은 목표입니다.':'연결하면 기존 구성을 보관하고 수행 기록이 없는 날에만 계획을 적용합니다.'}</small>
-              {coachStatus && <p role="status">{coachStatus}</p>}
-            </div>
             <div className="routine-toolbar-heading">
               <strong className="current-routine-name">{currentProgram?.name ?? matchedRoutine?.name ?? '새 루틴 작성'}</strong>
               <span>{currentProgram ? `${programWeek} / ${currentProgram.durationWeeks}주차` : `${selectedWeek} · 기간 미설정`} · 7일 · {savedWeekExerciseCount}종목</span>
@@ -2544,16 +2481,6 @@ function App() {
               <label>보관한 프로그램<select value={archiveId} onChange={event => setArchiveId(event.target.value)}><option value="">프로그램 선택</option>{[...programArchives].reverse().map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
               <button disabled={!archiveId} onClick={() => { const archive = programArchives.find(item => item.id === archiveId); if (archive) changeProgramWorkspace(archive.values) }}>선택 프로그램 복원</button>
             </details> : null}
-            <details className="program-archives">
-              <summary>하루 코칭 계획 붙여넣기</summary>
-              <textarea aria-label="하루 코칭 계획" rows={4} maxLength={12000} style={{width:'100%',fontSize:16}} placeholder="코칭 계획 전체를 붙여넣으세요" value={planText} onChange={e => { setPlanText(e.target.value); setProgramActionError('') }} />
-              {plan ? <>
-                <strong>{plan.week} Day {plan.dayIndex+1} · {plan.focus} · {plan.exercises.reduce((sum,ex) => sum+ex.values.length,0)}세트</strong>
-                {plan.exercises.map((ex,i) => <p key={i}>{i+1}. {ex.name} {ex.values.join('/')}{ex.unit}<br/>{ex.memo}</p>)}
-                <p>현재 구성을 보관한 뒤 이 날의 운동·중량·메모만 교체합니다. 실적이 있으면 적용을 중단합니다.</p>
-                <button type="button" onClick={applyDayPlan}>{plan.week} Day {plan.dayIndex+1}만 적용</button>
-              </> : planText.trim() && <p role="alert">첫 줄과 각 운동의 중량·반복·RIR을 확인해주세요.</p>}
-            </details>
             {programActionError ? <p role="alert">{programActionError}</p> : null}
             <div className="routine-target-controls">
               <details
@@ -2745,8 +2672,6 @@ function App() {
                     ← 되돌리기
                   </button>
                   <span className="progress-label">{completedCount} / {configuredCount} 완료</span>
-                  <button className="clear-unused-btn" onClick={restoreCoachingMemos}>코칭 메모 복구</button>
-                  <button className="clear-unused-btn" onClick={undoMemoRepair}>메모 복구 되돌리기</button>
                   {completedCount > 0 ? <small>완료한 운동은 잠겨 있습니다. 체크를 해제하면 수정할 수 있습니다.</small> : null}
                 </div>
               </div>
