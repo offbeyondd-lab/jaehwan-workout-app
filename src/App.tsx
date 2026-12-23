@@ -1,3 +1,4 @@
+import { parseDayPlan } from './dayPlan'
 import { blankProgram, switchProgram } from './newProgram'
 import type { ProgramArchive } from './newProgram'
 import { useEffect, useRef, useState } from 'react'
@@ -837,6 +838,45 @@ function App() {
       setProgramActionError('프로그램을 전환하지 못했습니다. 저장 공간을 확인해주세요. 기존 작업은 프로그램 보관함에서 복원할 수 있습니다.')
     }
   }
+
+  const [planText, setPlanText] = useState('')
+  const plan = parseDayPlan(planText)
+  const applyDayPlan = () => {
+    if (!plan) return
+    const { week, dayIndex, exercises } = plan
+    const target = workoutDays[dayIndex]
+    const matches = (entry: {week:string;day:string}) => entry.week === week && entry.day === target.title
+    const occupied = target.exercises.some((_, i) => {
+      const k = keyFor(week, dayIndex, i)
+      return completed[k] || reps[k]?.some(v => String(v).trim()) || rirs[k]?.some(v => String(v).trim())
+    })
+    if (journalLoad.error || occupied || dailyRecordings.some(matches) || history.some(matches)
+      || Object.entries(sessionTimes).some(([k,t]) => k.startsWith(week+'-'+dayIndex+'-') && (t.start || t.end))) {
+      setProgramActionError('일지를 확인할 수 없거나 해당 DAY에 기록이 있어 적용하지 않았습니다.')
+      return
+    }
+    const next = getSavedValues()
+    const fields: Record<string, Record<string, unknown>> = {}
+    for (const field of ['names','exercise-muscles','memos','hidden-memos','overrides','set-weights']) {
+      fields[field] = { ...(next['workout-'+field] as Record<string, unknown>) }
+      next['workout-'+field] = fields[field]
+    }
+    target.exercises.forEach((_, i) => {
+      const k = keyFor(week,dayIndex,i)
+      const ex = exercises[i]
+      fields.names[k] = ex?.name ?? ''
+      fields['exercise-muscles'][k] = ex?.muscle ?? ''
+      fields.memos[k] = ex?.memo ?? ''
+      fields['hidden-memos'][k] = false
+      fields.overrides[k] = { sets: ex ? String(ex.values.length) : '', weight: ex?.values[0] ?? '', unit: ex?.unit ?? 'kg' }
+      fields['set-weights'][k] = emptyReps().map((_, j) => ex?.values[j] ?? '')
+    })
+    next['workout-exercise-orders'] = { ...exerciseOrders, [week+'-'+dayIndex]: target.exercises.map((_,i) => i) }
+    next['workout-selected-week'] = week
+    next['workout-selected-day'] = dayIndex
+    changeProgramWorkspace(next)
+  }
+
 
   const saveCurrentRoutine = () => {
     const name = routineNameInput.trim()
@@ -2430,6 +2470,16 @@ function App() {
               <label>보관한 프로그램<select value={archiveId} onChange={event => setArchiveId(event.target.value)}><option value="">프로그램 선택</option>{[...programArchives].reverse().map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
               <button disabled={!archiveId} onClick={() => { const archive = programArchives.find(item => item.id === archiveId); if (archive) changeProgramWorkspace(archive.values) }}>선택 프로그램 복원</button>
             </details> : null}
+            <details className="program-archives">
+              <summary>하루 코칭 계획 붙여넣기</summary>
+              <textarea aria-label="하루 코칭 계획" rows={4} maxLength={12000} style={{width:'100%',fontSize:16}} placeholder="코칭 계획 전체를 붙여넣으세요" value={planText} onChange={e => { setPlanText(e.target.value); setProgramActionError('') }} />
+              {plan ? <>
+                <strong>{plan.week} Day {plan.dayIndex+1} · {plan.focus} · {plan.exercises.reduce((sum,ex) => sum+ex.values.length,0)}세트</strong>
+                {plan.exercises.map((ex,i) => <p key={i}>{i+1}. {ex.name} {ex.values.join('/')}{ex.unit}<br/>{ex.memo}</p>)}
+                <p>현재 구성을 보관한 뒤 이 날의 운동·중량·메모만 교체합니다. 실적이 있으면 적용을 중단합니다.</p>
+                <button type="button" onClick={applyDayPlan}>{plan.week} Day {plan.dayIndex+1}만 적용</button>
+              </> : planText.trim() && <p role="alert">첫 줄과 각 운동의 중량·반복·RIR을 확인해주세요.</p>}
+            </details>
             {programActionError ? <p role="alert">{programActionError}</p> : null}
             <div className="routine-target-controls">
               <details
