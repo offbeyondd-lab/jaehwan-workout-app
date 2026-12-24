@@ -11,6 +11,14 @@ import { serializeRoutine, parseRoutineFile, addImportedRoutine, syncRoutineTemp
 import type { SavedRoutine } from './routineSharing'
 import coachingProgram from './gptCoachingProgram.json'
 
+const pushBPlan = parseDayPlan(`W3 D4 밀기 B
+가슴|인클라인 덤벨 프레스|28/26/26kg|7/9/8|2/2/1~2|180|한 손 기준. 준비 12×10, 18×6, 22×3. 벤치 각도 고정. 28kg이 없거나 6회 전 RIR 2면 26kg으로 조정.
+가슴|딥스|0/0kg|12/12|2/1~2|150|맨몸. 상체를 살짝 숙이고 편한 깊이까지. 어깨 통증 시 중단.
+가슴|케이블 플라이|6/6칸|15/13|2/1~2|90|같은 기구, 팔꿈치 각도 고정. 대기 시 덤벨 플라이 한 손 35lb 10/10회로 대체하고 종목과 단위 수정.
+삼두|라트익|25/20/20kg|10/11/10|2/2/1~2|120|준비 20kg×5. 위팔 고정. 몸통 반동이나 프레스 동작이 나오기 전에 종료.
+어깨|덤벨 레터럴 레이즈|10/8kg|16/16|2/1~2|90|손목을 꺾지 말고 팔꿈치를 옆으로. 가동범위가 짧아지면 종료. 8kg 없으면 6kg으로 조정.
+복근|케이블 크런치|110/110표시|12/10|2/1~2|90|동일 기구 표시값. 준비 90×10. 골반 고정하고 갈비뼈를 골반 쪽으로 당겨 1초 멈춤.`)
+
 const lowerPlan = parseDayPlan(`W3 D3 하체
 하체|바벨 스쿼트|100/90/90kg|5/8/7|2/2/2|180|준비 빈 봉×10, 60×5, 80×3. 100kg 첫 세트에서 깊이 유지. 5회 전이라도 RIR 2에서 종료. 이후 90kg 두 세트.
 하체|루마니안 데드리프트|70/70/70kg|9/8/8|3/3/2|150|준비 40×8, 60×5. 바를 몸 가까이. 악력이 먼저 지치면 스트랩 사용 여부 기록. 통증 시 중단.
@@ -685,6 +693,26 @@ function App() {
     }
   }
 
+  const [updateURL,setUpdateURL]=useState('')
+  useEffect(()=>{
+    let stopped=false
+    const check=async()=>{
+      if (document.hidden || stopped) return
+      const current=document.querySelector<HTMLScriptElement>('script[type="module"][src]')?.src
+      if(!current) return
+      try {
+        const url=new URL(location.href)
+        url.searchParams.set('v',String(Date.now()))
+        const response=await fetch(url,{cache:'no-store'})
+        if(!response.ok) return
+        const next=new DOMParser().parseFromString(await response.text(),'text/html').querySelector('script[type="module"][src]')?.getAttribute('src')
+        if(!stopped && next && new URL(next,url).href!==current) setUpdateURL(url.href)
+      } catch { /* Offline use stays available. */ }
+    }
+    void check()
+    document.addEventListener('visibilitychange',check)
+    return ()=>{ stopped=true; document.removeEventListener('visibilitychange',check) }
+  },[])
   const saveAppData = () => {
     persistAppData(getSavedValues())
   }
@@ -840,16 +868,21 @@ function App() {
 
   // Apply only to the corresponding unstarted W3 session. Archive before updating.
   const upgradePullDay = useEffectEvent(() => {
+    const pushB = dailyRecordings.some(r=>r.week==='W3' && r.day==='Day 3' && r.date==='2026-12-24' &&
+      r.exercises.some(e=>exerciseIdentity(e.name)==='스쿼트') && r.exercises.some(e=>exerciseIdentity(e.name)==='레그컬'))
     const priorLower = programArchives.some(item=>item.id==='lower-w3-d3-v1')
-    const lower = priorLower || dailyRecordings.some(r=>r.week==='W3' && r.day==='Day 2' && r.date==='2026-12-23'
-      && r.focus.trim()==='당기기 A' && r.exercises.some(ex=>exerciseIdentity(ex.name)==='바벨로우'))
-    const reviseSquat = priorLower || (lower && Object.entries(overrides).some(([key,o])=>key.startsWith('W3-2-') && o?.coach?.name==='바벨 스쿼트' && o.coach.reps.join('/')==='8/7/6'))
-    const id = lower ? 'lower-w3-d3-v2' : 'pull-a-w3-d2-v1'
+    const lower = !pushB && (priorLower || dailyRecordings.some(r=>r.week==='W3' && r.day==='Day 2' && r.date==='2026-12-23'
+      && r.focus.trim()==='당기기 A' && r.exercises.some(ex=>exerciseIdentity(ex.name)==='바벨로우')))
+    const reviseSquat = (!pushB && priorLower) || (lower && Object.entries(overrides).some(([key,o])=>key.startsWith('W3-2-') && o?.coach?.name==='바벨 스쿼트' && o.coach.reps.join('/')==='8/7/6'))
+    const id = pushB ? 'push-b-w3-d4-v1' : lower ? 'lower-w3-d3-v2' : 'pull-a-w3-d2-v1'
     if (programArchives.some(item => item.id === id)) return
-    const week='W3', d=lower ? 2 : 1
+    const week='W3', d=pushB ? 3 : lower ? 2 : 1
     const slots=exerciseOrderFor(week,d).filter(i => (names[keyFor(week,d,i)] ?? workoutDays[d].exercises[i].name).trim())
     const titles=slots.map(i => exerciseIdentity(names[keyFor(week,d,i)] ?? workoutDays[d].exercises[i].name))
-    if (lower && !reviseSquat) {
+    if (pushB) {
+      const expected=[/인클라인.*덤벨|덤벨.*인클라인/,/딥스/,/플라이/,/라트익|라잉.*익스텐/,/사레레|레터럴|래터럴/,/크런치/]
+      if (titles.length<5 || titles.length>6 || titles.some((name,i)=>!expected[i].test(name))) return
+    } else if (lower && !reviseSquat) {
       if (titles.length!==5 || titles[0]!=='스쿼트' || !/루마니|rdl/.test(titles[1]) ||
           !/레그프레스/.test(titles[2]) || !/레그익스텐|레그익스탠/.test(titles[3]) || !/카프/.test(titles[4])) return
     } else if (!lower) {
@@ -900,7 +933,7 @@ function App() {
         setProgramActionError('저장 상태를 확인할 수 없어 기존 운동 구성을 유지했습니다.')
         return
       }
-      const plan = lower ? lowerPlan : pullPlan
+      const plan = pushB ? pushBPlan : lower ? lowerPlan : pullPlan
       if(!plan) return
       const nextNames={...names}, nextMuscles={...exerciseMuscles}, nextMemos={...memos}, nextHidden={...hiddenMemoFields}
       const nextOverrides={...overrides}, nextWeights={...setWeights}
@@ -910,7 +943,8 @@ function App() {
         const k=keyFor(week,d,order[i])
         nextNames[k]=ex.name
         nextMuscles[k]=ex.muscle
-        nextMemos[k]=ex.memo
+        const priorNote = memos[k]?.trim() ?? ''
+        nextMemos[k]=pushB && priorNote && !/^목표\s*[:\d]/.test(priorNote) ? ex.memo+'\n'+priorNote : ex.memo
         nextHidden[k]=false
         nextOverrides[k]={sets:String(ex.values.length),weight:ex.values[0],unit:ex.unit as WeightUnit,
           coach:{name:ex.name,focus:plan.focus,reps:ex.targets,rir:ex.effort}}
@@ -923,7 +957,7 @@ function App() {
         'workout-set-weights':nextWeights,'workout-exercise-orders':nextOrders}
       const backups=switchProgram(localStorage,current,next,programArchives,id,week+' Day '+(d+1)+' 변경 전 · '+formatDate())
       setProgramArchives(backups)
-      if (lower && selectedWeek===week && selectedDay===1) { setDraftSlot(null); setSelectedDay(d) }
+      if ((lower || pushB) && selectedWeek===week && selectedDay===d-1) { setDraftSlot(null); setSelectedDay(d) }
       setNames(nextNames); setExerciseMuscles(nextMuscles); setMemos(nextMemos); setHiddenMemoFields(nextHidden)
       setOverrides(nextOverrides); setSetWeights(nextWeights); setExerciseOrders(nextOrders)
     } catch {
@@ -2165,6 +2199,9 @@ function App() {
           <div className="topbar-meta"><span className="status-dot" /> 점심 운동 기록</div>
         </div>
       </header>
+      {updateURL && <button type="button" className="save-data-button" onClick={()=>{
+        if (persistAppData(getSavedValues())) window.location.replace(updateURL)
+      }}>새 버전 적용 · 저장 후 다시 열기</button>}
       {nameDraft !== null ? <form className="settings-inline" aria-label="앱 이름 편집" onSubmit={(event) => { event.preventDefault(); saveBrandName() }}>
         <label>앱 이름<input autoFocus aria-label="앱 이름" maxLength={40} value={nameDraft} onChange={(event) => setNameDraft(event.target.value)} /></label>
         <button disabled={!nameDraft.trim()} type="submit">이름 저장</button>
@@ -2868,7 +2905,14 @@ function App() {
                                   onChange={(event) => {
                                     const value = event.target.value
                                     if (value.trim()) setDraftSlot(null)
-                                    if (overrides[key]?.setChecks) setOverrides(old => ({ ...old, [key]: { ...old[key], setChecks: undefined } }))
+                                    if (exerciseIdentity(name) !== exerciseIdentity(value)) {
+                                      const oldMemo=memos[key] ?? ''
+                                      const generated=[pullPlan,lowerPlan,pushBPlan].flatMap(plan=>plan?.exercises ?? [])
+                                        .find(ex=>ex.name===name && oldMemo.startsWith(ex.memo))
+                                      const known=builtInCoachingRoutine.days.some(day=>day.exercises.some(ex=>ex.name===name && ex.memo && oldMemo===ex.memo))
+                                      if(generated || known) setMemos(old=>({...old,[key]:generated ? oldMemo.slice(generated.memo.length).trim() : ''}))
+                                      if(overrides[key]?.coach || overrides[key]?.setChecks) setOverrides(old=>({...old,[key]:{...old[key],coach:undefined,setChecks:undefined}}))
+                                    }
                                     setNames((current) => ({ ...current, [key]: value }))
                                     setExerciseMuscles((current) => ({ ...current, [key]: pickerMuscle }))
                                   }}
@@ -3055,7 +3099,7 @@ function App() {
       ) : null}
 
       <footer>
-        <span>LJH TRAINING LOG · v1.0.48</span>
+        <span>LJH TRAINING LOG · v1.0.49</span>
         <span>입력 내용은 이 브라우저에 자동 저장됩니다.</span>
       </footer>
 
