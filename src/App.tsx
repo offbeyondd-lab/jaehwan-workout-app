@@ -840,9 +840,10 @@ function App() {
 
   // Apply only to the corresponding unstarted W3 session. Archive before updating.
   const upgradePullDay = useEffectEvent(() => {
-    const lower = dailyRecordings.some(r=>r.week==='W3' && r.day==='Day 2' && r.date==='2026-12-23'
+    const priorLower = programArchives.some(item=>item.id==='lower-w3-d3-v1')
+    const lower = priorLower || dailyRecordings.some(r=>r.week==='W3' && r.day==='Day 2' && r.date==='2026-12-23'
       && r.focus.trim()==='당기기 A' && r.exercises.some(ex=>exerciseIdentity(ex.name)==='바벨로우'))
-    const reviseSquat = lower && programArchives.some(item=>item.id==='lower-w3-d3-v1')
+    const reviseSquat = priorLower || (lower && Object.entries(overrides).some(([key,o])=>key.startsWith('W3-2-') && o?.coach?.name==='바벨 스쿼트' && o.coach.reps.join('/')==='8/7/6'))
     const id = lower ? 'lower-w3-d3-v2' : 'pull-a-w3-d2-v1'
     if (programArchives.some(item => item.id === id)) return
     const week='W3', d=lower ? 2 : 1
@@ -865,13 +866,13 @@ function App() {
       const i=slots[index], k=keyFor(week,d,i), prev=overrides[k]
       const ex=lowerPlan?.exercises[0]
       if (!ex || !prev?.coach || prev.coach.name!==names[k] || prev.coach.reps.join('/')!=='8/7/6' ||
-          prev.unit!=='kg' || prev.sets!=='3' || prev.editedByHand || completed[k] || prev.setChecks?.some(Boolean) ||
+          prev.unit!=='kg' || String(prev.sets)!=='3' || completed[k] || prev.setChecks?.some(Boolean) ||
           reps[k]?.some(v=>String(v).trim()) || rirs[k]?.some(v=>String(v).trim()) ||
-          setWeightsFor(week,d,i).slice(0,3).join('/')!=='90/90/90' ||
+          !['90/90/90','100/90/90'].includes(setWeightsFor(week,d,i).slice(0,3).join('/')) ||
           dailyRecordings.some(matches) || history.some(h=>matches(h) && exerciseIdentity(h.name)==='스쿼트') ||
           Object.entries(sessionTimes).some(([key,t])=>key.startsWith('W3-2-') && t.end)) return
       if (saveError.current || journalLoad.error || readJournal(localStorage).raw!==journalRaw.current ||
-          localStorage.getItem('workout-program-archives')!==JSON.stringify(programArchives)) return
+          (localStorage.getItem('workout-program-archives')??'[]')!==JSON.stringify(programArchives)) return
       const oldMemo=memos[k] ?? ''
       const original='목표 8/7/6회 · RIR 3/2/2 · 휴식 180초\n준비 빈 봉×10, 60×5, 80×3. 발 너비와 깊이 고정. 6회 전 목표 RIR에 닿으면 다음 세트 80kg.'
       const extra=oldMemo.startsWith(original) ? oldMemo.slice(original.length) : oldMemo
@@ -3054,7 +3055,7 @@ function App() {
       ) : null}
 
       <footer>
-        <span>LJH TRAINING LOG · v1.0.47</span>
+        <span>LJH TRAINING LOG · v1.0.48</span>
         <span>입력 내용은 이 브라우저에 자동 저장됩니다.</span>
       </footer>
 
