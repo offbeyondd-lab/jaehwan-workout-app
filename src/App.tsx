@@ -12,7 +12,7 @@ import type { SavedRoutine } from './routineSharing'
 import coachingProgram from './gptCoachingProgram.json'
 
 const lowerPlan = parseDayPlan(`W3 D3 하체
-하체|바벨 스쿼트|90/90/90kg|8/7/6|3/2/2|180|준비 빈 봉×10, 60×5, 80×3. 발 너비와 깊이 고정. 6회 전 목표 RIR에 닿으면 다음 세트 80kg.
+하체|바벨 스쿼트|100/90/90kg|5/8/7|2/2/2|180|준비 빈 봉×10, 60×5, 80×3. 100kg 첫 세트에서 깊이 유지. 5회 전이라도 RIR 2에서 종료. 이후 90kg 두 세트.
 하체|루마니안 데드리프트|70/70/70kg|9/8/8|3/3/2|150|준비 40×8, 60×5. 바를 몸 가까이. 악력이 먼저 지치면 스트랩 사용 여부 기록. 통증 시 중단.
 하체|레그프레스|3/3칸|12/10|3/2|120|지난주와 같은 기구 3칸. 골반이 뜨기 전까지만 내리기.
 하체|레그 익스텐션|80/80kg|13/13|3/2|90|동일 기구 표시 80kg. 12회 전에 목표 RIR에 닿으면 한 칸 낮추기.
@@ -842,15 +842,16 @@ function App() {
   const upgradePullDay = useEffectEvent(() => {
     const lower = dailyRecordings.some(r=>r.week==='W3' && r.day==='Day 2' && r.date==='2026-12-23'
       && r.focus.trim()==='당기기 A' && r.exercises.some(ex=>exerciseIdentity(ex.name)==='바벨로우'))
-    const id = lower ? 'lower-w3-d3-v1' : 'pull-a-w3-d2-v1'
+    const reviseSquat = lower && programArchives.some(item=>item.id==='lower-w3-d3-v1')
+    const id = lower ? 'lower-w3-d3-v2' : 'pull-a-w3-d2-v1'
     if (programArchives.some(item => item.id === id)) return
     const week='W3', d=lower ? 2 : 1
     const slots=exerciseOrderFor(week,d).filter(i => (names[keyFor(week,d,i)] ?? workoutDays[d].exercises[i].name).trim())
     const titles=slots.map(i => exerciseIdentity(names[keyFor(week,d,i)] ?? workoutDays[d].exercises[i].name))
-    if (lower) {
+    if (lower && !reviseSquat) {
       if (titles.length!==5 || titles[0]!=='스쿼트' || !/루마니|rdl/.test(titles[1]) ||
           !/레그프레스/.test(titles[2]) || !/레그익스텐|레그익스탠/.test(titles[3]) || !/카프/.test(titles[4])) return
-    } else {
+    } else if (!lower) {
       if (titles.length!==4 || titles[0]!=='바벨로우' || titles[1]!=='풀업' || titles[2]!=='바벨컬') return
       if (!/플라이|후면|리버스/.test(titles[3])) return
       const row = setWeightsFor(week,d,slots[0])
@@ -858,6 +859,34 @@ function App() {
           Number(setWeightsFor(week,d,slots[1])[0])!==30) return
     }
     const matches = (entry: {week:string;day:string}) => entry.week===week && entry.day===workoutDays[d].title
+    if (reviseSquat) {
+      const index = titles.indexOf('스쿼트')
+      if(index<0 || titles.lastIndexOf('스쿼트')!==index) return
+      const i=slots[index], k=keyFor(week,d,i), prev=overrides[k]
+      const ex=lowerPlan?.exercises[0]
+      if (!ex || !prev?.coach || prev.coach.name!==names[k] || prev.coach.reps.join('/')!=='8/7/6' ||
+          prev.unit!=='kg' || prev.sets!=='3' || prev.editedByHand || completed[k] || prev.setChecks?.some(Boolean) ||
+          reps[k]?.some(v=>String(v).trim()) || rirs[k]?.some(v=>String(v).trim()) ||
+          setWeightsFor(week,d,i).slice(0,3).join('/')!=='90/90/90' ||
+          dailyRecordings.some(matches) || history.some(h=>matches(h) && exerciseIdentity(h.name)==='스쿼트') ||
+          Object.entries(sessionTimes).some(([key,t])=>key.startsWith('W3-2-') && t.end)) return
+      if (saveError.current || journalLoad.error || readJournal(localStorage).raw!==journalRaw.current ||
+          localStorage.getItem('workout-program-archives')!==JSON.stringify(programArchives)) return
+      const oldMemo=memos[k] ?? ''
+      const original='목표 8/7/6회 · RIR 3/2/2 · 휴식 180초\n준비 빈 봉×10, 60×5, 80×3. 발 너비와 깊이 고정. 6회 전 목표 RIR에 닿으면 다음 세트 80kg.'
+      const extra=oldMemo.startsWith(original) ? oldMemo.slice(original.length) : oldMemo
+      const nextMemos={...memos,[k]:ex.memo+(extra.trim()?'\n'+extra.trim():'')}
+      const nextOverrides={...overrides,[k]:{...prev,weight:ex.values[0],coach:{...prev.coach,reps:ex.targets,rir:ex.effort}}}
+      const nextWeights={...setWeights,[k]:[...ex.values,...setWeightsFor(week,d,i).slice(3)]}
+      const current=getSavedValues()
+      try {
+        const backups=switchProgram(localStorage,current,{...current,'workout-memos':nextMemos,'workout-overrides':nextOverrides,
+          'workout-set-weights':nextWeights},programArchives,id,'W3 Day 3 스쿼트 변경 전 · '+formatDate())
+        setProgramArchives(backups)
+        setMemos(nextMemos); setOverrides(nextOverrides); setSetWeights(nextWeights)
+      } catch { setProgramActionError('스쿼트 변경을 저장하지 못했습니다.') }
+      return
+    }
     const occupied = workoutDays[d].exercises.some((_,i)=>{
       const k=keyFor(week,d,i)
       return completed[k] || overrides[k]?.setChecks?.some(Boolean) || overrides[k]?.editedByHand || reps[k]?.some(v=>String(v).trim()) || rirs[k]?.some(v=>String(v).trim())
@@ -3025,7 +3054,7 @@ function App() {
       ) : null}
 
       <footer>
-        <span>LJH TRAINING LOG · v1.0.46</span>
+        <span>LJH TRAINING LOG · v1.0.47</span>
         <span>입력 내용은 이 브라우저에 자동 저장됩니다.</span>
       </footer>
 
