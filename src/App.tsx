@@ -11,6 +11,12 @@ import { serializeRoutine, parseRoutineFile, addImportedRoutine, syncRoutineTemp
 import type { SavedRoutine } from './routineSharing'
 import coachingProgram from './gptCoachingProgram.json'
 
+const pullBPlan = parseDayPlan(`W3 D5 당기기 B
+등|체스트 서포티드 덤벨 로우|22/22kg|10/10|2/2|120|한 손 기준. 준비 12×10, 16×5. 벤치 30~45도, 가슴 밀착. 반동이 필요하면 20kg.
+등|케이블 랫풀다운|100/100/100lb|9/9/8|2/2/2|120|같은 기구 기준. 준비 60lb×6. 상체 고정, 팔꿈치를 아래로. 8회 전 RIR 2면 다음 세트 90lb. 다른 기구에서는 RIR로 재설정.
+이두|덤벨컬|10/10kg|13/12|2/2|90|한 손 기준. 손바닥을 위로 돌리고 팔꿈치가 앞으로 밀리기 전에 종료.
+이두|덤벨 해머컬|10/10/10kg|12/12/12|2/2/2|90|손목 중립, 몸통 고정. 첫 세트 12회 후 실제 여유 기록. 3회 이상 남으면 다음 세트만 12kg 10회 시도, 실제 중량과 횟수 수정.`)
+
 const pushBPlan = parseDayPlan(`W3 D4 밀기 B
 가슴|인클라인 덤벨 프레스|28/26/26kg|7/9/8|2/2/1~2|180|한 손 기준. 준비 12×10, 18×6, 22×3. 벤치 각도 고정. 28kg이 없거나 6회 전 RIR 2면 26kg으로 조정.
 가슴|딥스|0/0kg|12/12|2/1~2|150|맨몸. 상체를 살짝 숙이고 편한 깊이까지. 어깨 통증 시 중단.
@@ -868,18 +874,22 @@ function App() {
 
   // Apply only to the corresponding unstarted W3 session. Archive before updating.
   const upgradePullDay = useEffectEvent(() => {
-    const pushB = dailyRecordings.some(r=>r.week==='W3' && r.day==='Day 3' && r.date==='2026-12-24' &&
+    const pullB = dailyRecordings.some(r=>r.week==='W3' && r.day==='Day 4' && r.focus.trim()==='밀기 B' &&
+      r.exercises.some(e=>exerciseIdentity(e.name)==='딥스') && r.exercises.some(e=>exerciseIdentity(e.name)==='라트익'))
+    const pushB = !pullB && dailyRecordings.some(r=>r.week==='W3' && r.day==='Day 3' && r.date==='2026-12-24' &&
       r.exercises.some(e=>exerciseIdentity(e.name)==='스쿼트') && r.exercises.some(e=>exerciseIdentity(e.name)==='레그컬'))
     const priorLower = programArchives.some(item=>item.id==='lower-w3-d3-v1')
-    const lower = !pushB && (priorLower || dailyRecordings.some(r=>r.week==='W3' && r.day==='Day 2' && r.date==='2026-12-23'
+    const lower = !pullB && !pushB && (priorLower || dailyRecordings.some(r=>r.week==='W3' && r.day==='Day 2' && r.date==='2026-12-23'
       && r.focus.trim()==='당기기 A' && r.exercises.some(ex=>exerciseIdentity(ex.name)==='바벨로우')))
-    const reviseSquat = (!pushB && priorLower) || (lower && Object.entries(overrides).some(([key,o])=>key.startsWith('W3-2-') && o?.coach?.name==='바벨 스쿼트' && o.coach.reps.join('/')==='8/7/6'))
-    const id = pushB ? 'push-b-w3-d4-v1' : lower ? 'lower-w3-d3-v2' : 'pull-a-w3-d2-v1'
+    const reviseSquat = (!pullB && !pushB && priorLower) || (lower && Object.entries(overrides).some(([key,o])=>key.startsWith('W3-2-') && o?.coach?.name==='바벨 스쿼트' && o.coach.reps.join('/')==='8/7/6'))
+    const id = pullB ? 'pull-b-w3-d5-v1' : pushB ? 'push-b-w3-d4-v1' : lower ? 'lower-w3-d3-v2' : 'pull-a-w3-d2-v1'
     if (programArchives.some(item => item.id === id)) return
-    const week='W3', d=pushB ? 3 : lower ? 2 : 1
+    const week='W3', d=pullB ? 4 : pushB ? 3 : lower ? 2 : 1
     const slots=exerciseOrderFor(week,d).filter(i => (names[keyFor(week,d,i)] ?? workoutDays[d].exercises[i].name).trim())
     const titles=slots.map(i => exerciseIdentity(names[keyFor(week,d,i)] ?? workoutDays[d].exercises[i].name))
-    if (pushB) {
+    if (pullB) {
+      if (!pullBPlan || titles.length!==4 || titles.some((t,i)=>t!==exerciseIdentity(pullBPlan.exercises[i].name))) return
+    } else if (pushB) {
       const expected=[/인클라인.*덤벨|덤벨.*인클라인/,/딥스/,/플라이/,/라트익|라잉.*익스텐/,/사레레|레터럴|래터럴/,/크런치/]
       if (titles.length<5 || titles.length>6 || titles.some((name,i)=>!expected[i].test(name))) return
     } else if (lower && !reviseSquat) {
@@ -933,7 +943,7 @@ function App() {
         setProgramActionError('저장 상태를 확인할 수 없어 기존 운동 구성을 유지했습니다.')
         return
       }
-      const plan = pushB ? pushBPlan : lower ? lowerPlan : pullPlan
+      const plan = pullB ? pullBPlan : pushB ? pushBPlan : lower ? lowerPlan : pullPlan
       if(!plan) return
       const nextNames={...names}, nextMuscles={...exerciseMuscles}, nextMemos={...memos}, nextHidden={...hiddenMemoFields}
       const nextOverrides={...overrides}, nextWeights={...setWeights}
@@ -944,7 +954,7 @@ function App() {
         nextNames[k]=ex.name
         nextMuscles[k]=ex.muscle
         const priorNote = memos[k]?.trim() ?? ''
-        nextMemos[k]=pushB && priorNote && !/^목표\s*[:\d]/.test(priorNote) ? ex.memo+'\n'+priorNote : ex.memo
+        nextMemos[k]=(pushB || pullB) && priorNote && !/^목표\s*[:\d]/.test(priorNote) ? ex.memo+'\n'+priorNote : ex.memo
         nextHidden[k]=false
         nextOverrides[k]={sets:String(ex.values.length),weight:ex.values[0],unit:ex.unit as WeightUnit,
           coach:{name:ex.name,focus:plan.focus,reps:ex.targets,rir:ex.effort}}
@@ -957,7 +967,7 @@ function App() {
         'workout-set-weights':nextWeights,'workout-exercise-orders':nextOrders}
       const backups=switchProgram(localStorage,current,next,programArchives,id,week+' Day '+(d+1)+' 변경 전 · '+formatDate())
       setProgramArchives(backups)
-      if ((lower || pushB) && selectedWeek===week && selectedDay===d-1) { setDraftSlot(null); setSelectedDay(d) }
+      if ((lower || pushB || pullB) && selectedWeek===week && selectedDay===d-1) { setDraftSlot(null); setSelectedDay(d) }
       setNames(nextNames); setExerciseMuscles(nextMuscles); setMemos(nextMemos); setHiddenMemoFields(nextHidden)
       setOverrides(nextOverrides); setSetWeights(nextWeights); setExerciseOrders(nextOrders)
     } catch {
@@ -2907,7 +2917,7 @@ function App() {
                                     if (value.trim()) setDraftSlot(null)
                                     if (exerciseIdentity(name) !== exerciseIdentity(value)) {
                                       const oldMemo=memos[key] ?? ''
-                                      const generated=[pullPlan,lowerPlan,pushBPlan].flatMap(plan=>plan?.exercises ?? [])
+                                      const generated=[pullPlan,lowerPlan,pushBPlan,pullBPlan].flatMap(plan=>plan?.exercises ?? [])
                                         .find(ex=>ex.name===name && oldMemo.startsWith(ex.memo))
                                       const known=builtInCoachingRoutine.days.some(day=>day.exercises.some(ex=>ex.name===name && ex.memo && oldMemo===ex.memo))
                                       if(generated || known) setMemos(old=>({...old,[key]:generated ? oldMemo.slice(generated.memo.length).trim() : ''}))
@@ -3099,7 +3109,7 @@ function App() {
       ) : null}
 
       <footer>
-        <span>LJH TRAINING LOG · v1.0.49</span>
+        <span>LJH TRAINING LOG · v1.0.50</span>
         <span>입력 내용은 이 브라우저에 자동 저장됩니다.</span>
       </footer>
 
