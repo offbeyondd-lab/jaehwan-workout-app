@@ -889,9 +889,7 @@ function App() {
 
   // Apply only to the corresponding unstarted session. Archive before updating.
   const upgradePullDay = useEffectEvent(() => {
-    const lower4 = selectedWeek==='W4' && selectedDay===2 && (
-      programArchives.some(a=>a.id==='push-a-w4-d1-v1' || a.id==='pull-b-w3-d5-v1') ||
-      dailyRecordings.some(r=>r.week==='W3' && r.day==='Day 3' && r.date==='2026-12-24' && r.exercises.some(e=>exerciseIdentity(e.name)==='스쿼트')))
+    const lower4 = selectedWeek==='W4' && selectedDay===2
     const pushA = !lower4 && (dailyRecordings.some(r=>r.week==='W3' && r.day==='Day 5' && r.focus.trim()==='당기기 B' &&
       r.exercises.some(e=>exerciseIdentity(e.name)==='덤벨컬') && r.exercises.some(e=>exerciseIdentity(e.name).includes('해머컬'))) ||
       programArchives.some(a=>a.id==='pull-b-w3-d5-v1' && Object.entries(overrides).some(([k,o])=>k.startsWith('W3-4-') && completed[k] && o?.coach?.focus==='당기기 B')))
@@ -903,14 +901,17 @@ function App() {
     const lower = !lower4 && !pushA && !pullB && !pushB && (priorLower || dailyRecordings.some(r=>r.week==='W3' && r.day==='Day 2' && r.date==='2026-12-23'
       && r.focus.trim()==='당기기 A' && r.exercises.some(ex=>exerciseIdentity(ex.name)==='바벨로우')))
     const reviseSquat = (!lower4 && !pushA && !pullB && !pushB && priorLower) || (lower && Object.entries(overrides).some(([key,o])=>key.startsWith('W3-2-') && o?.coach?.name==='바벨 스쿼트' && o.coach.reps.join('/')==='8/7/6'))
-    const id = lower4 ? 'lower-w4-d3-v1' : pushA ? 'push-a-w4-d1-v1' : pullB ? 'pull-b-w3-d5-v1' : pushB ? 'push-b-w3-d4-v1' : lower ? 'lower-w3-d3-v2' : 'pull-a-w3-d2-v1'
+    const id = lower4 ? 'lower-w4-d3-v2' : pushA ? 'push-a-w4-d1-v1' : pullB ? 'pull-b-w3-d5-v1' : pushB ? 'push-b-w3-d4-v1' : lower ? 'lower-w3-d3-v2' : 'pull-a-w3-d2-v1'
     if (programArchives.some(item => item.id === id)) return
     const week=lower4 || pushA ? 'W4' : 'W3', d=lower4 ? 2 : pushA ? 0 : pullB ? 4 : pushB ? 3 : lower ? 2 : 1
     const slots=exerciseOrderFor(week,d).filter(i => (names[keyFor(week,d,i)] ?? workoutDays[d].exercises[i].name).trim())
     const titles=slots.map(i => exerciseIdentity(names[keyFor(week,d,i)] ?? workoutDays[d].exercises[i].name))
     if (lower4) {
-      if (titles.length!==5 || titles[0]!=='스쿼트' || !/루마니|rdl/.test(titles[1]) ||
-          !/레그프레스/.test(titles[2]) || !/레그익스텐|레그익스탠/.test(titles[3]) || !/카프|레그컬/.test(titles[4])) return
+      const rdl=titles.findIndex(n=>/루마니|rdl/.test(n))
+      if (rdl<0 || !titles.includes('스쿼트') || !titles.includes('레그프레스')) return
+      const oldPlan=setWeightsFor(week,d,slots[rdl]).slice(0,3).join('/')==='95/95/95'
+      if (!oldPlan && !programArchives.some(a=>['push-a-w4-d1-v1','pull-b-w3-d5-v1','lower-w4-d3-v1'].includes(a.id)) &&
+          !dailyRecordings.some(r=>r.week==='W3' && r.day==='Day 3' && r.date==='2026-12-24')) return
     } else if (pushA) {
       const expected=[/벤치/,/인클라인.*덤벨|덤벨.*인클라인/,/푸시다운|푸쉬다운/,/라트익|라잉.*익스텐/,/사레레|레터럴|래터럴/,/크런치/]
       if (!pushAPlan || (titles.length!==0 && (titles.length<5 || titles.length>6 || titles.some((name,i)=>!expected[i].test(name))))) return
@@ -962,8 +963,8 @@ function App() {
       const k=keyFor(week,d,i)
       return completed[k] || overrides[k]?.setChecks?.some(Boolean) || overrides[k]?.editedByHand || reps[k]?.some(v=>String(v).trim()) || rirs[k]?.some(v=>String(v).trim())
     }
-    if ((!lower4 && workoutDays[d].exercises.some((_,i)=>started(i))) || history.some(matches) || dailyRecordings.some(matches) ||
-        Object.entries(sessionTimes).some(([k,t])=>k.startsWith(week+'-'+d+'-') && (t.start || t.end))) return
+    if ((!lower4 && workoutDays[d].exercises.some((_,i)=>started(i))) || (!lower4 && history.some(matches)) || dailyRecordings.some(matches) ||
+        Object.entries(sessionTimes).some(([k,t])=>k.startsWith(week+'-'+d+'-') && ((!lower4 && t.start) || t.end))) return
     try {
       if (saveError.current || journalLoad.error || readJournal(localStorage).raw!==journalRaw.current ||
           (localStorage.getItem('workout-program-archives')??'[]')!==JSON.stringify(programArchives)) {
@@ -975,12 +976,30 @@ function App() {
       const nextNames={...names}, nextMuscles={...exerciseMuscles}, nextMemos={...memos}, nextHidden={...hiddenMemoFields}
       const nextOverrides={...overrides}, nextWeights={...setWeights}
       const order=[...slots,...workoutDays[d].exercises.map((_,i)=>i).filter(i=>!slots.includes(i))]
-      if (lower4 && /카프/.test(titles[4])) order.splice(4,0,...order.splice(5,1))
       if (pushA && slots.length>=5) order.splice(2,0,...order.splice(slots.length,1))
       const nextOrders={...exerciseOrders, [week+'-'+d]:order}
+      let changed=false
       plan.exercises.forEach((ex,i)=>{
-        const k=keyFor(week,d,order[i])
-        if (lower4 && started(order[i])) return
+        let index=order[i]
+        if (lower4) {
+          // Preserve the entire squat and match the remaining lifts by identity, never by row position.
+          if (i===0) return
+          const pattern=[/^스쿼트$/, /루마니|rdl/, /^레그프레스$/, /레그익스텐|레그익스탠/, /레그컬/, /카프/][i]
+          const rows=slots.filter((_,j)=>pattern.test(titles[j]))
+          if (rows.length>1 || history.some(h=>matches(h) && pattern.test(exerciseIdentity(h.name)))) return
+          if (rows.length===0) {
+            if (i<4 || slots.length!==5 || !titles.some(t=>/카프|레그컬/.test(t))) return
+            const free=order.find(j=>!slots.includes(j) && !started(j) && !memos[keyFor(week,d,j)]?.trim())
+            if (free===undefined) return
+            index=free
+          } else index=rows[0]
+          const key=keyFor(week,d,index)
+          if (started(index) || overrides[key]?.coach) return
+          const note=memos[key]?.trim()
+          if (note && !/^목표\s*[:\d]/.test(note)) return
+        }
+        changed=true
+        const k=keyFor(week,d,index)
         nextNames[k]=ex.name
         nextMuscles[k]=ex.muscle
         const priorNote = memos[k]?.trim() ?? ''
@@ -991,6 +1010,7 @@ function App() {
         nextWeights[k]=emptyReps().map((_,j)=>ex.values[j]??'')
       })
 
+      if (!changed) return
       const current=getSavedValues()
       const next={...current,'workout-names':nextNames,'workout-exercise-muscles':nextMuscles,
         'workout-memos':nextMemos,'workout-hidden-memos':nextHidden,'workout-overrides':nextOverrides,
@@ -3140,7 +3160,7 @@ function App() {
       ) : null}
 
       <footer>
-        <span>LJH TRAINING LOG · v1.0.52</span>
+        <span>LJH TRAINING LOG · v1.0.53</span>
         <span>입력 내용은 이 브라우저에 자동 저장됩니다.</span>
       </footer>
 
